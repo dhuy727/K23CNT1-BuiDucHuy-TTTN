@@ -12,8 +12,10 @@ const {
   normalizeGeminiUsage,
   normalizeOpenAiUsage,
   estimateUsage,
+  emptyUsage,
   recordUsage
 } = require('./aiUsage.service');
+const { getCachedAnswer, setCachedAnswer } = require('./ragCache.service');
 const ApiError = require('../utils/apiError');
 
 const DEFAULT_GEMINI_MODEL = process.env.AI_MODEL || 'gemini-3.5-flash-lite';
@@ -544,6 +546,63 @@ const chatStream = async ({
     };
   }
 
+  // 4c. Kiểm tra Exact Answer Cache (an toàn ACL: khóa gắn chặt tập chunkIds đã lọc quyền)
+  // Chỉ áp dụng cho lượt hỏi đầu tiên (không phụ thuộc lịch sử hội thoại)
+  const retrievedChunkIds = rawCitations.map((c) => c.chunkId).filter(Boolean);
+  const canUseAnswerCache = isNewConversation && historyRows.length === 0 && retrievedChunkIds.length > 0;
+  const provider = getProvider();
+  const isOpenAi = provider === 'openai' || provider === 'openai-compatible';
+  const requestedModel = isOpenAi ? DEFAULT_OPENAI_MODEL : DEFAULT_GEMINI_MODEL;
+
+  if (canUseAnswerCache) {
+    const cacheStartedAt = Date.now();
+    const cached = await getCachedAnswer(cleanMessage, retrievedChunkIds);
+    if (cached && cached.answer) {
+      if (typeof onChunk === 'function') {
+        onChunk(cached.answer);
+      }
+      await saveUserMsgPromise;
+      const savedAssistantMessage = await RagMessage.create({
+        conversation: conversation._id,
+        role: 'assistant',
+        content: cached.answer,
+        citations: cached.citations,
+        tokenUsage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 }
+      });
+      conversation.lastMessageAt = new Date();
+      await conversation.save();
+
+      recordUsage({
+        userId,
+        feature: 'rag_chat',
+        provider,
+        model: cached.model || requestedModel,
+        usage: emptyUsage(),
+        estimated: false,
+        status: 'success',
+        latencyMs: Date.now() - cacheStartedAt,
+        conversationId: conversation._id,
+        meta: {
+          scopeType,
+          isNewConversation,
+          rawCitationCount: rawCitations.length,
+          citationCount: citations.length,
+          finalCitationCount: cached.citations.length,
+          answerChars: cached.answer.length,
+          cacheHit: true,
+          cacheSource: cached.source
+        }
+      });
+
+      return {
+        conversationId: conversation._id,
+        messageId: savedAssistantMessage._id,
+        citations: cached.citations,
+        cacheHit: true
+      };
+    }
+  }
+
   // 5. Chuẩn bị danh sách Messages: [systemInstruction] -> [lịch sử đã cắt] -> [ngữ cảnh + câu hỏi]
   const trimmedHistory = trimHistory(historyRows);
   const currentUserTurn = buildContextUserMessage(citations, cleanMessage);
@@ -557,10 +616,6 @@ const chatStream = async ({
   if (!apiKey) {
     throw new ApiError(500, 'Hệ thống chưa được cấu hình AI_API_KEY');
   }
-
-  const provider = getProvider();
-  const isOpenAi = provider === 'openai' || provider === 'openai-compatible';
-  const requestedModel = isOpenAi ? DEFAULT_OPENAI_MODEL : DEFAULT_GEMINI_MODEL;
 
   // Số liệu cấu trúc prompt phục vụ phân tích tối ưu token
   const promptMeta = {
@@ -687,9 +742,25 @@ const chatStream = async ({
       ...promptMeta,
       finalCitationCount: finalCitations.length,
       answerChars: fullAnswer.length,
-      fallbackUsed: Boolean(llmResult.model && llmResult.model !== requestedModel)
+      fallbackUsed: Boolean(llmResult.model && llmResult.model !== requestedModel),
+      cacheHit: false
     }
   });
+
+  // Lưu vào Exact Answer Cache nếu câu trả lời đầy đủ (không bị hủy / cắt ngang)
+  if (
+    canUseAnswerCache &&
+    !llmResult.aborted &&
+    llmResult.finishReason !== 'MAX_TOKENS' &&
+    llmResult.finishReason !== 'length' &&
+    fullAnswer.trim().length > 0
+  ) {
+    setCachedAnswer(cleanMessage, retrievedChunkIds, {
+      answer: fullAnswer,
+      citations: finalCitations,
+      model: llmResult.model || requestedModel
+    }).catch(() => {});
+  }
 
   // Cập nhật thời gian tin nhắn cuối
   conversation.lastMessageAt = new Date();

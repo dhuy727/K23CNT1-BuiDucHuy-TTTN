@@ -28,6 +28,12 @@ const documentChunkSchema = new mongoose.Schema(
       type: String,
       required: [true, 'Nội dung chunk không được để trống']
     },
+    // Mã băm SHA-1 của nội dung chunk dùng để diff khi reindex (chỉ embed lại chunk thay đổi)
+    contentHash: {
+      type: String,
+      default: '',
+      index: true
+    },
     pageNumber: {
       type: Number,
       default: 1

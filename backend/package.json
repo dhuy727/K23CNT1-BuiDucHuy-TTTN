@@ -9,8 +9,7 @@
     "build:frontend": "npm run build --prefix ../frontend",
     "start:all": "npm run build --prefix ../frontend && node server.js",
     "dev:all": "npm run build --prefix ../frontend && nodemon server.js",
-    "test:api": "node scripts/test-api.js",
-    "rag:index-all": "node scripts/index-all-rag.js"
+    "test:api": "node scripts/test-api.js"
   },
   "keywords": [
     "nodejs",

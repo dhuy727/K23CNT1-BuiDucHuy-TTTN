@@ -86,9 +86,48 @@ const exportExcel = async (req, res, next) => {
   }
 };
 
+/**
+ * Lấy thống kê sử dụng AI & hạn mức token của người dùng hiện tại
+ * GET /api/analytics/ai-usage?range=7d|30d
+ */
+const getMyAiUsage = async (req, res, next) => {
+  try {
+    const range = req.query.range === '30d' ? '30d' : '7d';
+    const data = await analyticsService.getUserAiUsageAnalytics(req.user._id, range);
+    return sendSuccess(res, {
+      message: 'Lấy thống kê sử dụng AI cá nhân thành công',
+      data
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * Lấy thống kê chi phí & token AI toàn hệ thống (Admin only)
+ * GET /api/analytics/system/ai-usage?range=7d|30d
+ */
+const getSystemAiUsage = async (req, res, next) => {
+  try {
+    if (req.user.role !== 'admin') {
+      throw new ApiError(403, 'Chỉ Quản trị viên mới có quyền xem thống kê AI toàn hệ thống');
+    }
+    const range = req.query.range === '30d' ? '30d' : '7d';
+    const data = await analyticsService.getSystemAiUsageAnalytics(range);
+    return sendSuccess(res, {
+      message: 'Lấy thống kê sử dụng AI toàn hệ thống thành công',
+      data
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
 module.exports = {
   getMyAnalytics,
+  getMyAiUsage,
   getSystemAnalytics,
+  getSystemAiUsage,
   exportCsv,
   exportExcel
 };

@@ -601,6 +601,14 @@ const copyFile = async (userId, fileId, targetFolderId = undefined) => {
   });
 
   await clonedFile.save();
+
+  // Tái sử dụng ngay chunks + vector từ tệp gốc nếu đã lập chỉ mục (0 lời gọi embedding)
+  try {
+    await require('./rag-indexing.service').copyFileChunks(originalFile._id, clonedFile._id);
+  } catch (ragCopyErr) {
+    console.warn('[RAG Copy] Không thể sao chép chunks sang tệp nhân bản:', ragCopyErr.message);
+  }
+
   await clonedFile.populate('folder', '_id name path color');
 
   return {

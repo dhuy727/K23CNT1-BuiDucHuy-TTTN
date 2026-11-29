@@ -88,7 +88,23 @@ const keepExtension = (suggestedName, originalName) => {
   return `${name}${originalExt}`;
 };
 
-const buildPrompt = ({ fileName, mimeType, extension, extractedText }) => `
+/**
+ * Lấy mẫu văn bản đầu + cuối (mặc định 4.000 + 1.000 ký tự) khi phân loại tài liệu
+ * để giảm ~65% input tokens so với gửi 15.000 ký tự nhưng vẫn giữ đủ tiêu đề, mở đầu và kết luận.
+ */
+const sampleClassifyText = (text = '') => {
+  const clean = String(text || '').trim();
+  if (!clean) return '';
+  const headChars = Math.max(500, parseInt(process.env.AI_CLASSIFY_HEAD_CHARS, 10) || 4000);
+  const tailChars = Math.max(0, parseInt(process.env.AI_CLASSIFY_TAIL_CHARS, 10) || 1000);
+  if (clean.length <= headChars + tailChars) return clean;
+  if (tailChars === 0) return clean.slice(0, headChars);
+  return `${clean.slice(0, headChars)}\n...\n[đã lược bỏ phần giữa để tiết kiệm token]\n...\n${clean.slice(-tailChars)}`;
+};
+
+const buildPrompt = ({ fileName, mimeType, extension, extractedText }) => {
+  const sampledText = sampleClassifyText(extractedText);
+  return `
 Bạn là bộ phân loại tài liệu cho hệ thống DocuFlow.
 Chỉ trả về JSON hợp lệ, không markdown, với đúng các khóa:
 {
@@ -104,11 +120,12 @@ Thông tin file:
 - MIME: ${mimeType || 'unknown'}
 - Đuôi: ${extension || ''}
 
-Nội dung đã trích xuất (có thể bị cắt):
+Nội dung đã trích xuất (có thể được lấy mẫu phần đầu & cuối):
 """
-${extractedText || '(không có nội dung văn bản)'}
+${sampledText || '(không có nội dung văn bản - hãy phân loại theo metadata tên/định dạng file)'}
 """
 `.trim();
+};
 
 const parseModelJson = (rawText, originalName) => {
   const parsed = JSON.parse(stripCodeFence(rawText));

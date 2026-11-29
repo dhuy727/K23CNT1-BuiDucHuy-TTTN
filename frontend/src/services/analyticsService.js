@@ -9,10 +9,24 @@ const analyticsService = {
   },
 
   /**
+   * Lấy dữ liệu thống kê sử dụng AI & hạn mức token cá nhân (7d | 30d)
+   */
+  getMyAiUsage: async (range = '7d') => {
+    return await axiosClient.get(`/analytics/ai-usage?range=${range}`);
+  },
+
+  /**
    * Lấy dữ liệu thống kê toàn hệ thống (Admin only)
    */
   getSystemAnalytics: async () => {
     return await axiosClient.get('/analytics/system');
+  },
+
+  /**
+   * Lấy dữ liệu thống kê chi phí, token & top user AI toàn hệ thống (Admin only, 7d | 30d)
+   */
+  getSystemAiUsage: async (range = '7d') => {
+    return await axiosClient.get(`/analytics/system/ai-usage?range=${range}`);
   },
 
   /**

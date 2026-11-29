@@ -19,7 +19,7 @@ Tất cả các endpoint (trừ Auth & Public Share) yêu cầu **Bearer Token**
       `,
       contact: {
         name: 'Bùi Đức Huy',
-        email: 'buihuyk23@email.com'
+        email: 'buiduchuy2005@email.com'
       },
       license: {
         name: 'ISC'

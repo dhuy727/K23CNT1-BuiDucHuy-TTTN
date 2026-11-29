@@ -8,6 +8,7 @@ const File = require('../models/file.model');
 const Folder = require('../models/folder.model');
 const Share = require('../models/share.model');
 const embeddingProvider = require('./embedding.provider');
+const { getCachedRetrieval, setCachedRetrieval } = require('./ragCache.service');
 
 /**
  * Tính toán độ tương đồng Cosine giữa 2 vectors
@@ -265,7 +266,18 @@ const VIETNAMESE_STOP_WORDS = new Set([
 ]);
 
 /**
- * Tìm kiếm Sparse Keyword trên nội dung chunk và tên file
+ * Chuẩn hóa điểm MongoDB $text score về thang [0, 0.8] (tránh gán điểm 0.5 giả như trước).
+ */
+const normalizeTextScore = (rawScore, maxScore) => {
+  const s = Number(rawScore) || 0;
+  if (s <= 0) return 0;
+  const relative = maxScore > 0 ? s / maxScore : 0;
+  const bounded = s / (s + 2); // hàm bão hòa mềm: score 2 -> 0.5, score 6 -> 0.75
+  return Math.min(0.8, Number(((relative * 0.4 + bounded * 0.6) * 0.85).toFixed(4)));
+};
+
+/**
+ * Tìm kiếm Sparse Keyword trên nội dung chunk (ưu tiên MongoDB $text + textScore) và tên file.
  */
 const searchSparseKeywords = async (queryText, accessibleFileIds, topK = 20) => {
   if (accessibleFileIds.length === 0 || !queryText.trim()) return [];
@@ -277,51 +289,71 @@ const searchSparseKeywords = async (queryText, accessibleFileIds, topK = 20) => 
     .map((w) => w.trim())
     .filter((w) => w.length >= 2 && !VIETNAMESE_STOP_WORDS.has(w));
 
-  const meaningfulWords = rawWords.length > 0 ? rawWords : queryText.split(/\s+/).filter(w => w.length >= 2);
+  const meaningfulWords = rawWords.length > 0 ? rawWords : queryText.split(/\s+/).filter((w) => w.length >= 2);
   if (meaningfulWords.length === 0) return [];
 
-  const escapedWords = meaningfulWords.slice(0, 5).map(w => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-  const regex = new RegExp(escapedWords.join('|'), 'i');
+  const searchTerms = meaningfulWords.slice(0, 8).join(' ');
+  const escapedWords = meaningfulWords.slice(0, 5).map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const nameRegex = new RegExp(escapedWords.join('|'), 'i');
 
   try {
-    // Chạy song song tìm file khớp tên và tìm chunk khớp nội dung
-    const [matchingFiles, contentMatchedChunks] = await Promise.all([
-      File.find({ _id: { $in: accessibleFileIds }, name: regex })
+    // 1. Tìm file khớp tên song song với tìm chunk bằng MongoDB $text (dùng text index có sẵn)
+    const [matchingFiles, textMatchedChunks] = await Promise.all([
+      File.find({ _id: { $in: accessibleFileIds }, name: nameRegex })
         .select('_id')
         .limit(10)
         .lean(),
-      DocumentChunk.find({ file: { $in: accessibleFileIds }, content: regex })
-        .select('_id file chunkIndex content pageNumber sectionTitle')
+      DocumentChunk.find(
+        { file: { $in: accessibleFileIds }, $text: { $search: searchTerms } },
+        { score: { $meta: 'textScore' }, file: 1, chunkIndex: 1, content: 1, pageNumber: 1, sectionTitle: 1 }
+      )
+        .sort({ score: { $meta: 'textScore' } })
         .limit(topK)
         .lean()
+        .catch(async (textErr) => {
+          // Dự phòng regex nếu DB mới chưa kịp tạo text index
+          console.warn('[RAG Retrieval] Fallback regex do $text lỗi:', textErr.message);
+          return DocumentChunk.find({ file: { $in: accessibleFileIds }, content: nameRegex })
+            .select('_id file chunkIndex content pageNumber sectionTitle')
+            .limit(topK)
+            .lean();
+        })
     ]);
+
+    const maxTextScore = textMatchedChunks.reduce((m, c) => Math.max(m, Number(c.score) || 0), 0);
+    const scoredContentChunks = textMatchedChunks.map((c) => ({
+      ...c,
+      sparseScore: c.score ? normalizeTextScore(c.score, maxTextScore) : 0.35
+    }));
 
     const matchingFileIds = matchingFiles.map((f) => f._id);
 
     // Ưu tiên lấy chunks từ các file khớp tên
     let nameMatchedChunks = [];
     if (matchingFileIds.length > 0) {
-      nameMatchedChunks = await DocumentChunk.find({
+      const rows = await DocumentChunk.find({
         file: { $in: matchingFileIds }
       })
         .select('_id file chunkIndex content pageNumber sectionTitle')
         .limit(Math.floor(topK / 2))
         .lean();
+      nameMatchedChunks = rows.map((r) => ({ ...r, sparseScore: 0.45 }));
     }
 
-    // Kết hợp và khử trùng lặp
-    const combined = [...nameMatchedChunks, ...contentMatchedChunks];
-    const seen = new Set();
-    const unique = [];
-    for (const item of combined) {
+    // Kết hợp và khử trùng lặp (ưu tiên điểm cao hơn)
+    const byId = new Map();
+    for (const item of [...scoredContentChunks, ...nameMatchedChunks]) {
       const idStr = item._id.toString();
-      if (!seen.has(idStr)) {
-        seen.add(idStr);
-        unique.push(item);
+      const prev = byId.get(idStr);
+      if (!prev || (item.sparseScore || 0) > (prev.sparseScore || 0)) {
+        byId.set(idStr, item);
       }
     }
 
-    return unique.slice(0, topK).map((r, idx) => ({ ...r, rank: idx + 1 }));
+    return Array.from(byId.values())
+      .sort((a, b) => (b.sparseScore || 0) - (a.sparseScore || 0))
+      .slice(0, topK)
+      .map((r, idx) => ({ ...r, rank: idx + 1 }));
   } catch (err) {
     console.warn('[RAG Retrieval] Lỗi trong searchSparseKeywords:', err.message);
     return [];
@@ -332,6 +364,11 @@ const searchSparseKeywords = async (queryText, accessibleFileIds, topK = 20) => 
  * Dung hợp kết quả bằng thuật toán Reciprocal Rank Fusion (RRF)
  */
 const hybridRetrieve = async (userId, queryText, scope = { type: 'all', targetId: null }, limit = 6) => {
+  const cachedResults = getCachedRetrieval(userId, queryText, scope, limit);
+  if (cachedResults) {
+    return cachedResults;
+  }
+
   // Chạy song song kiểm tra quyền file và sinh vector query để giảm độ trễ
   const [accessibleFileIds, queryEmbedding] = await Promise.all([
     resolveAccessibleFileIds(userId, scope),
@@ -372,7 +409,7 @@ const hybridRetrieve = async (userId, queryText, scope = { type: 'all', targetId
       chunkScores.set(id, {
         chunk: item,
         rrfScore: sparseRrf,
-        rawSimilarity: 0.5
+        rawSimilarity: Number(item.sparseScore) || 0
       });
     }
   });
@@ -382,11 +419,12 @@ const hybridRetrieve = async (userId, queryText, scope = { type: 'all', targetId
     .sort((a, b) => b.rrfScore - a.rrfScore);
 
   // Lọc bớt chunks rác nếu top chunks có điểm cosine rõ rệt
+  const minRelevance = parseFloat(process.env.RAG_MIN_RELEVANCE) || 0.55;
   if (sortedChunks.length > 0) {
     const topScore = sortedChunks[0].rawSimilarity || 0;
     if (topScore > 0.65) {
       // Giữ lại các chunk có điểm không bị quá thấp so với top score
-      sortedChunks = sortedChunks.filter(c => (c.rawSimilarity || 0) >= Math.max(0.55, topScore - 0.22));
+      sortedChunks = sortedChunks.filter((c) => (c.rawSimilarity || 0) >= Math.max(minRelevance, topScore - 0.22));
     }
   }
 
@@ -404,7 +442,7 @@ const hybridRetrieve = async (userId, queryText, scope = { type: 'all', targetId
 
   const fileMap = new Map(files.map((f) => [f._id.toString(), f]));
 
-  return sortedChunks.map(({ chunk, rrfScore, rawSimilarity }) => {
+  const results = sortedChunks.map(({ chunk, rrfScore, rawSimilarity }) => {
     const fileData = fileMap.get(chunk.file.toString()) || null;
     return {
       chunkId: chunk._id,
@@ -420,6 +458,9 @@ const hybridRetrieve = async (userId, queryText, scope = { type: 'all', targetId
       similarityScore: parseFloat(rawSimilarity.toFixed(4))
     };
   });
+
+  setCachedRetrieval(userId, queryText, scope, limit, results);
+  return results;
 };
 
 module.exports = {

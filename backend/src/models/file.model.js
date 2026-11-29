@@ -117,7 +117,7 @@ const fileSchema = new mongoose.Schema(
     // Các trường theo dõi trạng thái lập chỉ mục RAG (Vector Search)
     ragStatus: {
       type: String,
-      enum: ['pending', 'indexing', 'indexed', 'failed', 'unsupported'],
+      enum: ['pending', 'indexing', 'indexed', 'partial', 'failed', 'unsupported'],
       default: 'pending',
       index: true
     },
@@ -128,6 +128,17 @@ const fileSchema = new mongoose.Schema(
     ragIndexedAt: {
       type: Date,
       default: null
+    },
+    // Lưu contentHash & embeddingModel tại lần lập chỉ mục gần nhất để bỏ qua reindex thừa
+    ragContentHash: {
+      type: String,
+      default: '',
+      trim: true
+    },
+    ragEmbeddingModel: {
+      type: String,
+      default: '',
+      trim: true
     },
     ragError: {
       type: String,

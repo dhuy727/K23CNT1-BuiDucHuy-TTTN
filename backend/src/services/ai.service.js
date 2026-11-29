@@ -51,6 +51,21 @@ const markSkipped = async (fileId, message) => {
 /**
  * Job in-process: extract + LLM. Luôn hoàn tất AI_COMPLETED dù tệp không có văn bản (phân loại qua tên/đuôi file).
  */
+const MEDIA_EXTENSIONS = new Set([
+  'jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'svg', 'heic', 'ico',
+  'mp4', 'mov', 'avi', 'mkv', 'webm', 'flv', 'wmv',
+  'mp3', 'wav', 'ogg', 'flac', 'aac', 'm4a'
+]);
+
+const isMediaFileForClassify = (file) => {
+  const mime = String(file?.mimeType || '').toLowerCase();
+  if (mime.startsWith('image/') || mime.startsWith('video/') || mime.startsWith('audio/')) {
+    return true;
+  }
+  const ext = String(file?.extension || '').toLowerCase().replace(/^\./, '');
+  return MEDIA_EXTENSIONS.has(ext);
+};
+
 const processFile = async (fileId) => {
   if (!fileId) return null;
 
@@ -65,7 +80,8 @@ const processFile = async (fileId) => {
 
   try {
     let extractedText = '';
-    if (isSupportedExtractType(file)) {
+    // Ảnh/video/âm thanh chỉ phân loại theo metadata để tránh tốn OCR & token phân loại
+    if (!isMediaFileForClassify(file) && isSupportedExtractType(file)) {
       try {
         extractedText = await extractText(file);
       } catch (extractErr) {

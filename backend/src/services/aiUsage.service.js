@@ -10,6 +10,7 @@
 const AiUsageLog = require('../models/aiUsageLog.model');
 const { calculateCostUsd } = require('../config/aiPricing');
 const { estimateTokens } = require('./chunking.service');
+const { recordBudgetConsumption } = require('./aiBudget.service');
 
 const isLoggingEnabled = () => String(process.env.AI_USAGE_LOGGING || 'true').toLowerCase() !== 'false';
 
@@ -83,8 +84,6 @@ const estimateUsage = (promptText = '', completionText = '') => {
  * @returns {Promise<object|null>}
  */
 const recordUsage = async (entry = {}) => {
-  if (!isLoggingEnabled()) return null;
-
   try {
     const usage = { ...emptyUsage(), ...(entry.usage || {}) };
     const totalTokens = usage.totalTokens || usage.promptTokens + usage.completionTokens;
@@ -95,31 +94,52 @@ const recordUsage = async (entry = {}) => {
       cachedTokens: usage.cachedTokens
     });
 
+    const itemCount = toInt(entry.itemCount) || 1;
+
+    // Luôn cập nhật bộ đếm quota user & ngân sách ngày toàn hệ thống (ngay cả khi tắt log chi tiết)
+    const budgetPromise = recordBudgetConsumption({
+      userId: entry.userId || null,
+      feature: entry.feature,
+      totalTokens,
+      costUsd,
+      itemCount
+    });
+
+    if (!isLoggingEnabled()) {
+      await budgetPromise;
+      return null;
+    }
+
     if (!pricingKnown && entry.model) {
       console.warn(`[AI Usage] Chưa có bảng giá cho model "${entry.model}", đang dùng giá dự phòng. Hãy bổ sung AI_PRICING_JSON.`);
     }
 
-    return await AiUsageLog.create({
-      user: entry.userId || null,
-      feature: entry.feature,
-      provider: entry.provider || '',
-      model: entry.model || '',
-      promptTokens: usage.promptTokens,
-      completionTokens: usage.completionTokens,
-      cachedTokens: usage.cachedTokens,
-      totalTokens,
-      estimated: Boolean(entry.estimated),
-      estimatedCostUsd: costUsd,
-      pricingKnown,
-      latencyMs: toInt(entry.latencyMs),
-      status: entry.status || 'success',
-      errorMessage: String(entry.errorMessage || '').slice(0, 500),
-      finishReason: String(entry.finishReason || '').slice(0, 50),
-      itemCount: toInt(entry.itemCount) || 1,
-      conversation: entry.conversationId || null,
-      file: entry.fileId || null,
-      meta: entry.meta || {}
-    });
+    const [created] = await Promise.all([
+      AiUsageLog.create({
+        user: entry.userId || null,
+        feature: entry.feature,
+        provider: entry.provider || '',
+        model: entry.model || '',
+        promptTokens: usage.promptTokens,
+        completionTokens: usage.completionTokens,
+        cachedTokens: usage.cachedTokens,
+        totalTokens,
+        estimated: Boolean(entry.estimated),
+        estimatedCostUsd: costUsd,
+        pricingKnown,
+        latencyMs: toInt(entry.latencyMs),
+        status: entry.status || 'success',
+        errorMessage: String(entry.errorMessage || '').slice(0, 500),
+        finishReason: String(entry.finishReason || '').slice(0, 50),
+        itemCount,
+        conversation: entry.conversationId || null,
+        file: entry.fileId || null,
+        meta: entry.meta || {}
+      }),
+      budgetPromise
+    ]);
+
+    return created;
   } catch (err) {
     console.warn('[AI Usage] Không thể ghi nhật ký sử dụng AI:', err.message);
     return null;

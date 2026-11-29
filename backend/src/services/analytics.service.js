@@ -2,60 +2,42 @@ const mongoose = require('mongoose');
 const File = require('../models/file.model');
 const Folder = require('../models/folder.model');
 const User = require('../models/user.model');
+const AiUsageLog = require('../models/aiUsageLog.model');
+const { UserAiQuota, SystemAiBudget } = require('../models/userAiQuota.model');
+const {
+  getBudgetConfig,
+  getTodayDateKey,
+  getNextDayResetInfo,
+  checkMonthlyIndexQuota
+} = require('./aiBudget.service');
 const { formatFileSize } = require('./file.service');
 const { buildFormattedReportXlsx } = require('../utils/xlsxBuilder');
 
 const LIMIT_BYTES = 10 * 1024 * 1024 * 1024; // 10 GB
 
+const TYPE_NAMES = {
+  document: { label: 'Tài liệu (Docs, PDF, Sheets)', color: '#3B82F6' },
+  image: { label: 'Hình ảnh (Images)', color: '#10B981' },
+  video: { label: 'Video', color: '#8B5CF6' },
+  audio: { label: 'Âm thanh (Audio)', color: '#F59E0B' },
+  archive: { label: 'Tệp nén (Archive)', color: '#EC4899' },
+  other: { label: 'Khác', color: '#6B7280' }
+};
+
+const FEATURE_LABELS = {
+  rag_chat: 'Hỏi đáp RAG',
+  rag_embed_query: 'Embedding câu hỏi',
+  rag_index: 'Lập chỉ mục RAG',
+  classify: 'Phân loại tự động',
+  compare: 'So sánh tài liệu'
+};
+
 /**
- * Thống kê chi tiết tài nguyên của người dùng cá nhân
+ * Helper dùng chung: phân bổ dung lượng theo loại tệp (cá nhân hoặc toàn hệ thống)
  */
-const getUserAnalytics = async (userId) => {
-  const userObjectId = new mongoose.Types.ObjectId(userId);
-
-  // 1. Thống kê tổng quan (Dung lượng, số file, thùng rác, dấu sao, thư mục)
-  const [fileStats, totalFolders, totalStarred] = await Promise.all([
-    File.aggregate([
-      { $match: { user: userObjectId } },
-      {
-        $group: {
-          _id: null,
-          totalSize: { $sum: '$size' },
-          totalFiles: { $sum: 1 },
-          trashSize: {
-            $sum: { $cond: [{ $eq: ['$isTrash', true] }, '$size', 0] }
-          },
-          trashFiles: {
-            $sum: { $cond: [{ $eq: ['$isTrash', true] }, 1, 0] }
-          },
-          activeSize: {
-            $sum: { $cond: [{ $eq: ['$isTrash', false] }, '$size', 0] }
-          },
-          activeFiles: {
-            $sum: { $cond: [{ $eq: ['$isTrash', false] }, 1, 0] }
-          }
-        }
-      }
-    ]),
-    Folder.countDocuments({ user: userObjectId, isTrash: false }),
-    File.countDocuments({ user: userObjectId, isTrash: false, isStarred: true })
-  ]);
-
-  const fStats = fileStats[0] || {
-    totalSize: 0,
-    totalFiles: 0,
-    trashSize: 0,
-    trashFiles: 0,
-    activeSize: 0,
-    activeFiles: 0
-  };
-
-  const usedBytes = fStats.totalSize;
-  const percentage = Math.min(100, Math.round((usedBytes / LIMIT_BYTES) * 10000) / 100);
-
-  // 2. Phân bổ theo loại tệp tin (File Type Breakdown)
+const buildFileTypeBreakdown = async (matchFilter, baseSize) => {
   const typeAgg = await File.aggregate([
-    { $match: { user: userObjectId, isTrash: false } },
+    { $match: matchFilter },
     {
       $project: {
         size: 1,
@@ -121,33 +103,30 @@ const getUserAnalytics = async (userId) => {
     }
   ]);
 
-  const TYPE_NAMES = {
-    document: { label: 'Tài liệu (Docs, PDF, Sheets)', color: '#3B82F6' },
-    image: { label: 'Hình ảnh (Images)', color: '#10B981' },
-    video: { label: 'Video', color: '#8B5CF6' },
-    audio: { label: 'Âm thanh (Audio)', color: '#F59E0B' },
-    archive: { label: 'Tệp nén (Archive)', color: '#EC4899' },
-    other: { label: 'Khác', color: '#6B7280' }
-  };
+  return Object.keys(TYPE_NAMES)
+    .map((typeKey) => {
+      const found = typeAgg.find((item) => item._id === typeKey);
+      const size = found ? found.totalSize : 0;
+      const count = found ? found.count : 0;
+      return {
+        type: typeKey,
+        label: TYPE_NAMES[typeKey].label,
+        color: TYPE_NAMES[typeKey].color,
+        count,
+        size,
+        formattedSize: formatFileSize(size),
+        percent: baseSize > 0 ? Math.round((size / baseSize) * 100) : 0
+      };
+    })
+    .filter((item) => item.count > 0 || item.size > 0);
+};
 
-  const fileTypeBreakdown = Object.keys(TYPE_NAMES).map((typeKey) => {
-    const found = typeAgg.find((item) => item._id === typeKey);
-    const size = found ? found.totalSize : 0;
-    const count = found ? found.count : 0;
-    return {
-      type: typeKey,
-      label: TYPE_NAMES[typeKey].label,
-      color: TYPE_NAMES[typeKey].color,
-      count,
-      size,
-      formattedSize: formatFileSize(size),
-      percent: fStats.activeSize > 0 ? Math.round((size / fStats.activeSize) * 100) : 0
-    };
-  }).filter((item) => item.count > 0 || item.size > 0);
-
-  // 3. Phân bổ theo Danh mục AI (Category Breakdown)
+/**
+ * Helper dùng chung: phân bổ tệp theo Danh mục thông minh AI (cá nhân hoặc toàn hệ thống)
+ */
+const buildCategoryBreakdown = async (matchFilter, baseFiles, limit = 12) => {
   const categoryAgg = await File.aggregate([
-    { $match: { user: userObjectId, isTrash: false } },
+    { $match: matchFilter },
     {
       $group: {
         _id: '$aiCategory',
@@ -156,16 +135,70 @@ const getUserAnalytics = async (userId) => {
       }
     },
     { $sort: { count: -1 } },
-    { $limit: 8 }
+    { $limit: limit }
   ]);
 
-  const categoryBreakdown = categoryAgg.map((cat, idx) => ({
+  return categoryAgg.map((cat) => ({
     name: cat._id || 'Chưa phân loại',
     count: cat.count,
     size: cat.totalSize,
     formattedSize: formatFileSize(cat.totalSize),
-    percent: fStats.activeFiles > 0 ? Math.round((cat.count / fStats.activeFiles) * 100) : 0
+    percent: baseFiles > 0 ? Math.round((cat.count / baseFiles) * 100) : 0
   }));
+};
+
+/**
+ * Thống kê chi tiết tài nguyên của người dùng cá nhân
+ */
+const getUserAnalytics = async (userId) => {
+  const userObjectId = new mongoose.Types.ObjectId(userId);
+
+  // 1. Thống kê tổng quan (Dung lượng, số file, thùng rác, dấu sao, thư mục)
+  const [fileStats, totalFolders, totalStarred] = await Promise.all([
+    File.aggregate([
+      { $match: { user: userObjectId } },
+      {
+        $group: {
+          _id: null,
+          totalSize: { $sum: '$size' },
+          totalFiles: { $sum: 1 },
+          trashSize: {
+            $sum: { $cond: [{ $eq: ['$isTrash', true] }, '$size', 0] }
+          },
+          trashFiles: {
+            $sum: { $cond: [{ $eq: ['$isTrash', true] }, 1, 0] }
+          },
+          activeSize: {
+            $sum: { $cond: [{ $eq: ['$isTrash', false] }, '$size', 0] }
+          },
+          activeFiles: {
+            $sum: { $cond: [{ $eq: ['$isTrash', false] }, 1, 0] }
+          }
+        }
+      }
+    ]),
+    Folder.countDocuments({ user: userObjectId, isTrash: false }),
+    File.countDocuments({ user: userObjectId, isTrash: false, isStarred: true })
+  ]);
+
+  const fStats = fileStats[0] || {
+    totalSize: 0,
+    totalFiles: 0,
+    trashSize: 0,
+    trashFiles: 0,
+    activeSize: 0,
+    activeFiles: 0
+  };
+
+  const usedBytes = fStats.totalSize;
+  const percentage = Math.min(100, Math.round((usedBytes / LIMIT_BYTES) * 10000) / 100);
+
+  // 2 & 3. Phân bổ theo loại tệp và Danh mục AI (song song)
+  const activeMatch = { user: userObjectId, isTrash: false };
+  const [fileTypeBreakdown, categoryBreakdown] = await Promise.all([
+    buildFileTypeBreakdown(activeMatch, fStats.activeSize),
+    buildCategoryBreakdown(activeMatch, fStats.activeFiles, 8)
+  ]);
 
   // 4. Xu hướng tải lên theo thời gian (7 ngày qua)
   const sevenDaysAgo = new Date();
@@ -255,45 +288,55 @@ const getSystemAnalytics = async () => {
         $group: {
           _id: null,
           totalSize: { $sum: '$size' },
-          totalFiles: { $sum: 1 }
+          totalFiles: { $sum: 1 },
+          activeSize: {
+            $sum: { $cond: [{ $eq: ['$isTrash', false] }, '$size', 0] }
+          },
+          activeFiles: {
+            $sum: { $cond: [{ $eq: ['$isTrash', false] }, 1, 0] }
+          }
         }
       }
     ]),
     Folder.countDocuments({ isTrash: false })
   ]);
 
-  const sysFiles = systemFiles[0] || { totalSize: 0, totalFiles: 0 };
+  const sysFiles = systemFiles[0] || { totalSize: 0, totalFiles: 0, activeSize: 0, activeFiles: 0 };
 
-  // Xếp hạng Top người dùng sử dụng nhiều dung lượng nhất
-  const topUsersAgg = await File.aggregate([
-    {
-      $group: {
-        _id: '$user',
-        totalSize: { $sum: '$size' },
-        totalFiles: { $sum: 1 }
+  // Chạy song song: Top users + Phân bổ loại tệp toàn hệ thống + Danh mục AI toàn hệ thống
+  const [topUsersAgg, fileTypeBreakdown, categoryBreakdown] = await Promise.all([
+    File.aggregate([
+      {
+        $group: {
+          _id: '$user',
+          totalSize: { $sum: '$size' },
+          totalFiles: { $sum: 1 }
+        }
+      },
+      { $sort: { totalSize: -1 } },
+      { $limit: 10 },
+      {
+        $lookup: {
+          from: 'users',
+          localField: '_id',
+          foreignField: '_id',
+          as: 'userInfo'
+        }
+      },
+      { $unwind: '$userInfo' },
+      {
+        $project: {
+          _id: 1,
+          totalSize: 1,
+          totalFiles: 1,
+          name: '$userInfo.name',
+          email: '$userInfo.email',
+          role: '$userInfo.role'
+        }
       }
-    },
-    { $sort: { totalSize: -1 } },
-    { $limit: 10 },
-    {
-      $lookup: {
-        from: 'users',
-        localField: '_id',
-        foreignField: '_id',
-        as: 'userInfo'
-      }
-    },
-    { $unwind: '$userInfo' },
-    {
-      $project: {
-        _id: 1,
-        totalSize: 1,
-        totalFiles: 1,
-        name: '$userInfo.name',
-        email: '$userInfo.email',
-        role: '$userInfo.role'
-      }
-    }
+    ]),
+    buildFileTypeBreakdown({ isTrash: false }, sysFiles.activeSize),
+    buildCategoryBreakdown({ isTrash: false }, sysFiles.activeFiles, 12)
   ]);
 
   const topUsers = topUsersAgg.map((u) => ({
@@ -312,10 +355,14 @@ const getSystemAnalytics = async () => {
       totalUsers,
       activeUsers,
       totalFiles: sysFiles.totalFiles,
+      activeFiles: sysFiles.activeFiles,
+      activeFormatted: formatFileSize(sysFiles.activeSize),
       totalSize: sysFiles.totalSize,
       totalFormatted: formatFileSize(sysFiles.totalSize),
       totalFolders
     },
+    fileTypeBreakdown,
+    categoryBreakdown,
     topUsers
   };
 };
@@ -593,9 +640,302 @@ const exportFilesExcel = async (userId, role = 'user', scope = 'personal') => {
   };
 };
 
+/**
+ * Helper dùng chung: tổng hợp log sử dụng AI từ AiUsageLog trong N ngày (7 hoặc 30 ngày, GMT+7).
+ */
+const aggregateAiUsageWindow = async (matchFilter, days, includeCost = false) => {
+  const [summaryAgg, byFeatureAgg, byModelAgg, byDayAgg] = await Promise.all([
+    AiUsageLog.aggregate([
+      { $match: matchFilter },
+      {
+        $group: {
+          _id: null,
+          totalCalls: { $sum: 1 },
+          successCalls: { $sum: { $cond: [{ $eq: ['$status', 'success'] }, 1, 0] } },
+          errorCalls: { $sum: { $cond: [{ $eq: ['$status', 'error'] }, 1, 0] } },
+          totalTokens: { $sum: '$totalTokens' },
+          promptTokens: { $sum: '$promptTokens' },
+          completionTokens: { $sum: '$completionTokens' },
+          cachedTokens: { $sum: '$cachedTokens' },
+          totalCostUsd: { $sum: '$estimatedCostUsd' },
+          avgLatencyMs: { $avg: '$latencyMs' },
+          cacheHits: { $sum: { $cond: [{ $eq: ['$meta.cacheHit', true] }, 1, 0] } },
+          ragChatCalls: { $sum: { $cond: [{ $eq: ['$feature', 'rag_chat'] }, 1, 0] } },
+          zeroCitationCount: {
+            $sum: {
+              $cond: [
+                { $and: [{ $eq: ['$feature', 'rag_chat'] }, { $eq: ['$meta.citationCount', 0] }] },
+                1,
+                0
+              ]
+            }
+          },
+          fallbackCount: { $sum: { $cond: [{ $eq: ['$meta.fallbackUsed', true] }, 1, 0] } }
+        }
+      }
+    ]),
+    AiUsageLog.aggregate([
+      { $match: matchFilter },
+      {
+        $group: {
+          _id: '$feature',
+          calls: { $sum: 1 },
+          totalTokens: { $sum: '$totalTokens' },
+          costUsd: { $sum: '$estimatedCostUsd' },
+          avgLatencyMs: { $avg: '$latencyMs' }
+        }
+      },
+      { $sort: { totalTokens: -1 } }
+    ]),
+    includeCost
+      ? AiUsageLog.aggregate([
+        { $match: matchFilter },
+        {
+          $group: {
+            _id: '$model',
+            calls: { $sum: 1 },
+            totalTokens: { $sum: '$totalTokens' },
+            costUsd: { $sum: '$estimatedCostUsd' }
+          }
+        },
+        { $sort: { costUsd: -1, totalTokens: -1 } }
+      ])
+      : Promise.resolve([]),
+    AiUsageLog.aggregate([
+      { $match: matchFilter },
+      {
+        $group: {
+          _id: { $dateToString: { format: '%Y-%m-%d', date: '$createdAt', timezone: '+07:00' } },
+          calls: { $sum: 1 },
+          totalTokens: { $sum: '$totalTokens' },
+          promptTokens: { $sum: '$promptTokens' },
+          completionTokens: { $sum: '$completionTokens' },
+          costUsd: { $sum: '$estimatedCostUsd' },
+          cacheHits: { $sum: { $cond: [{ $eq: ['$meta.cacheHit', true] }, 1, 0] } }
+        }
+      },
+      { $sort: { _id: 1 } }
+    ])
+  ]);
+
+  const raw = summaryAgg[0] || {
+    totalCalls: 0,
+    successCalls: 0,
+    errorCalls: 0,
+    totalTokens: 0,
+    promptTokens: 0,
+    completionTokens: 0,
+    cachedTokens: 0,
+    totalCostUsd: 0,
+    avgLatencyMs: 0,
+    cacheHits: 0,
+    ragChatCalls: 0,
+    zeroCitationCount: 0,
+    fallbackCount: 0
+  };
+
+  const dayMap = new Map(byDayAgg.map((d) => [d._id, d]));
+  const dailyTrend = [];
+  const now = new Date();
+  for (let i = days - 1; i >= 0; i -= 1) {
+    const d = new Date(now.getTime() - i * 24 * 60 * 60 * 1000);
+    const dateKey = getTodayDateKey(d);
+    const [, mm, dd] = dateKey.split('-');
+    const found = dayMap.get(dateKey);
+    const item = {
+      date: dateKey,
+      label: `${Number(dd)}/${Number(mm)}`,
+      calls: found ? found.calls : 0,
+      totalTokens: found ? found.totalTokens : 0,
+      promptTokens: found ? found.promptTokens : 0,
+      completionTokens: found ? found.completionTokens : 0,
+      cacheHits: found ? found.cacheHits : 0
+    };
+    if (includeCost) {
+      item.costUsd = Number((found ? found.costUsd : 0).toFixed(5));
+    }
+    dailyTrend.push(item);
+  }
+
+  const totalTokensAll = raw.totalTokens || 0;
+  const byFeature = byFeatureAgg.map((f) => {
+    const row = {
+      feature: f._id || 'unknown',
+      label: FEATURE_LABELS[f._id] || f._id || 'Khác',
+      calls: f.calls,
+      totalTokens: f.totalTokens,
+      percent: totalTokensAll > 0 ? Math.round((f.totalTokens / totalTokensAll) * 100) : 0,
+      avgLatencyMs: Math.round(f.avgLatencyMs || 0)
+    };
+    if (includeCost) {
+      row.costUsd = Number((f.costUsd || 0).toFixed(5));
+    }
+    return row;
+  });
+
+  const summary = {
+    totalCalls: raw.totalCalls,
+    successCalls: raw.successCalls,
+    errorCalls: raw.errorCalls,
+    totalTokens: raw.totalTokens,
+    promptTokens: raw.promptTokens,
+    completionTokens: raw.completionTokens,
+    cachedTokens: raw.cachedTokens,
+    cacheHits: raw.cacheHits,
+    cacheHitRatio: raw.totalCalls > 0 ? Math.round((raw.cacheHits / raw.totalCalls) * 1000) / 10 : 0,
+    zeroCitationCount: raw.zeroCitationCount,
+    zeroCitationRatio: raw.ragChatCalls > 0 ? Math.round((raw.zeroCitationCount / raw.ragChatCalls) * 1000) / 10 : 0,
+    avgLatencyMs: Math.round(raw.avgLatencyMs || 0)
+  };
+
+  if (includeCost) {
+    summary.totalCostUsd = Number((raw.totalCostUsd || 0).toFixed(5));
+    summary.avgCostPerDayUsd = Number(((raw.totalCostUsd || 0) / days).toFixed(5));
+    summary.fallbackCount = raw.fallbackCount;
+    summary.fallbackRatio = raw.ragChatCalls > 0 ? Math.round((raw.fallbackCount / raw.ragChatCalls) * 1000) / 10 : 0;
+  }
+
+  const byModel = includeCost
+    ? byModelAgg.map((m) => ({
+      model: m._id || 'unknown',
+      calls: m.calls,
+      totalTokens: m.totalTokens,
+      costUsd: Number((m.costUsd || 0).toFixed(5))
+    }))
+    : [];
+
+  return { summary, byFeature, byModel, dailyTrend };
+};
+
+/**
+ * Thống kê sử dụng AI & hạn mức token cá nhân (không hiển thị chi phí USD)
+ */
+const getUserAiUsageAnalytics = async (userId, range = '7d') => {
+  const days = range === '30d' ? 30 : 7;
+  const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+  const userObjectId = new mongoose.Types.ObjectId(userId);
+  const todayDate = getTodayDateKey();
+  const budgetConfig = getBudgetConfig();
+  const resetInfo = getNextDayResetInfo();
+
+  const [agg, todayQuotaDoc, monthlyIndex] = await Promise.all([
+    aggregateAiUsageWindow({ user: userObjectId, createdAt: { $gte: since } }, days, false),
+    UserAiQuota.findOne({ user: userObjectId, date: todayDate }).lean(),
+    checkMonthlyIndexQuota(userObjectId)
+  ]);
+
+  const usedToday = todayQuotaDoc?.tokensUsed || 0;
+  const reservedToday = todayQuotaDoc?.reservedTokens || 0;
+  const limitToday = budgetConfig.dailyTokenLimitPerUser;
+  const remainingToday = limitToday > 0 ? Math.max(0, limitToday - (usedToday + reservedToday)) : null;
+  const percentUsed = limitToday > 0 ? Math.min(100, Math.round((usedToday / limitToday) * 1000) / 10) : 0;
+
+  return {
+    range: days === 30 ? '30d' : '7d',
+    days,
+    quota: {
+      usedToday,
+      reservedToday,
+      limitToday,
+      remainingToday,
+      percentUsed,
+      resetAt: resetInfo.resetAt,
+      monthlyIndexUsed: monthlyIndex.used,
+      monthlyIndexLimit: monthlyIndex.limit
+    },
+    summary: agg.summary,
+    byFeature: agg.byFeature,
+    dailyTrend: agg.dailyTrend
+  };
+};
+
+/**
+ * Thống kê chi phí, token & top user AI toàn hệ thống (Admin only)
+ */
+const getSystemAiUsageAnalytics = async (range = '7d') => {
+  const days = range === '30d' ? 30 : 7;
+  const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+  const todayDate = getTodayDateKey();
+  const budgetConfig = getBudgetConfig();
+  const resetInfo = getNextDayResetInfo();
+
+  const [agg, todayBudgetDoc, topUsersAgg] = await Promise.all([
+    aggregateAiUsageWindow({ createdAt: { $gte: since } }, days, true),
+    SystemAiBudget.findOne({ date: todayDate }).lean(),
+    AiUsageLog.aggregate([
+      { $match: { createdAt: { $gte: since }, user: { $ne: null } } },
+      {
+        $group: {
+          _id: '$user',
+          calls: { $sum: 1 },
+          totalTokens: { $sum: '$totalTokens' },
+          costUsd: { $sum: '$estimatedCostUsd' }
+        }
+      },
+      { $sort: { costUsd: -1, totalTokens: -1 } },
+      { $limit: 10 },
+      {
+        $lookup: {
+          from: 'users',
+          localField: '_id',
+          foreignField: '_id',
+          as: 'userInfo'
+        }
+      },
+      { $unwind: { path: '$userInfo', preserveNullAndEmptyArrays: true } },
+      {
+        $project: {
+          _id: 1,
+          calls: 1,
+          totalTokens: 1,
+          costUsd: 1,
+          name: { $ifNull: ['$userInfo.name', 'Người dùng đã xóa'] },
+          email: { $ifNull: ['$userInfo.email', ''] },
+          role: { $ifNull: ['$userInfo.role', 'user'] }
+        }
+      }
+    ])
+  ]);
+
+  const costTodayUsd = Number((todayBudgetDoc?.costUsd || 0).toFixed(5));
+  const dailyBudgetUsd = budgetConfig.dailyBudgetUsd;
+  const percentUsed = dailyBudgetUsd > 0 ? Math.min(100, Math.round((costTodayUsd / dailyBudgetUsd) * 1000) / 10) : 0;
+
+  return {
+    range: days === 30 ? '30d' : '7d',
+    days,
+    systemBudget: {
+      date: todayDate,
+      costTodayUsd,
+      dailyBudgetUsd,
+      percentUsed,
+      tokensToday: todayBudgetDoc?.tokensUsed || 0,
+      requestsToday: todayBudgetDoc?.requests || 0,
+      alertRatio: budgetConfig.alertRatio,
+      circuitBreakerTripped: dailyBudgetUsd > 0 && costTodayUsd >= dailyBudgetUsd,
+      resetAt: resetInfo.resetAt
+    },
+    summary: agg.summary,
+    byFeature: agg.byFeature,
+    byModel: agg.byModel,
+    dailyTrend: agg.dailyTrend,
+    topUsers: topUsersAgg.map((u) => ({
+      _id: u._id,
+      name: u.name,
+      email: u.email,
+      role: u.role,
+      calls: u.calls,
+      totalTokens: u.totalTokens,
+      costUsd: Number((u.costUsd || 0).toFixed(5))
+    }))
+  };
+};
+
 module.exports = {
   getUserAnalytics,
+  getUserAiUsageAnalytics,
   getSystemAnalytics,
+  getSystemAiUsageAnalytics,
   exportFilesCsv,
   exportFilesExcel
 };

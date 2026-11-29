@@ -104,6 +104,8 @@ const extractText = async (file) => {
 };
 
 const MAX_RAG_EXTRACT_CHARS = 1000000;
+const DEFAULT_RAG_MAX_INDEX_CHARS = 200000;
+const DEFAULT_RAG_MAX_INDEX_PAGES = 300;
 
 const sanitizeText = (text) => {
   return String(text || '')
@@ -115,9 +117,73 @@ const sanitizeText = (text) => {
 };
 
 /**
+ * Áp dụng giới hạn số trang và số ký tự tối đa cho tài liệu trước khi chunking/embedding.
+ */
+const applyRagExtractLimits = (pages = [], { maxChars, maxPages } = {}) => {
+  const effectiveMaxChars = Math.min(
+    MAX_RAG_EXTRACT_CHARS,
+    Math.max(1000, Number(maxChars) || parseInt(process.env.RAG_MAX_INDEX_CHARS_PER_FILE, 10) || DEFAULT_RAG_MAX_INDEX_CHARS)
+  );
+  const effectiveMaxPages = Math.max(
+    1,
+    Number(maxPages) || parseInt(process.env.RAG_MAX_INDEX_PAGES_PER_FILE, 10) || DEFAULT_RAG_MAX_INDEX_PAGES
+  );
+
+  const originalTotalPages = pages.length || 1;
+  const originalChars = pages.reduce((sum, p) => sum + String(p.text || '').length, 0);
+
+  const limitedPages = [];
+  let accChars = 0;
+  let truncatedByPages = false;
+  let truncatedByChars = false;
+
+  for (let i = 0; i < pages.length; i += 1) {
+    if (i >= effectiveMaxPages) {
+      truncatedByPages = true;
+      break;
+    }
+
+    const p = pages[i];
+    const text = String(p.text || '');
+    const remaining = effectiveMaxChars - accChars;
+    if (remaining <= 0) {
+      truncatedByChars = true;
+      break;
+    }
+
+    if (text.length <= remaining) {
+      limitedPages.push({ pageNumber: p.pageNumber, text });
+      accChars += text.length;
+    } else {
+      limitedPages.push({ pageNumber: p.pageNumber, text: text.slice(0, remaining) });
+      accChars += remaining;
+      truncatedByChars = true;
+      break;
+    }
+  }
+
+  const truncated = truncatedByPages || truncatedByChars;
+  let truncationReason = '';
+  if (truncated) {
+    truncationReason = `Chỉ lập chỉ mục phần đầu (${accChars.toLocaleString('vi-VN')}/${originalChars.toLocaleString('vi-VN')} ký tự, ${limitedPages.length}/${originalTotalPages} trang) do vượt giới hạn ${effectiveMaxChars.toLocaleString('vi-VN')} ký tự hoặc ${effectiveMaxPages} trang/tệp.`;
+  }
+
+  return {
+    pages: limitedPages,
+    fullText: limitedPages.map((p) => p.text).join('\n\n'),
+    totalPages: limitedPages.length || 1,
+    originalTotalPages,
+    originalChars,
+    indexedChars: accChars,
+    truncated,
+    truncationReason
+  };
+};
+
+/**
  * Trích xuất toàn văn bản kèm thông tin trang phục vụ RAG chunking
  */
-const extractDocumentForRag = async (file) => {
+const extractDocumentForRag = async (file, options = {}) => {
   if (!file) {
     throw new UnsupportedExtractError(UNSUPPORTED_MESSAGE);
   }
@@ -182,14 +248,10 @@ const extractDocumentForRag = async (file) => {
     throw new UnsupportedExtractError(UNSUPPORTED_MESSAGE);
   }
 
-  if (fullText.length > MAX_RAG_EXTRACT_CHARS) {
-    fullText = fullText.slice(0, MAX_RAG_EXTRACT_CHARS);
-  }
+  const limited = applyRagExtractLimits(pages, options);
 
   return {
-    pages,
-    fullText,
-    totalPages: pages.length || 1,
+    ...limited,
     extension: ext
   };
 };
@@ -197,9 +259,12 @@ const extractDocumentForRag = async (file) => {
 module.exports = {
   MAX_EXTRACT_CHARS,
   MAX_RAG_EXTRACT_CHARS,
+  DEFAULT_RAG_MAX_INDEX_CHARS,
+  DEFAULT_RAG_MAX_INDEX_PAGES,
   UNSUPPORTED_MESSAGE,
   UnsupportedExtractError,
   isSupportedExtractType,
+  applyRagExtractLimits,
   extractText,
   extractDocumentForRag
 };

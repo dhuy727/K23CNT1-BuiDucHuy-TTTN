@@ -14,11 +14,25 @@ router.use(verifyAuth);
 router.get('/me', analyticsController.getMyAnalytics);
 
 /**
+ * @route   GET /api/analytics/ai-usage?range=7d|30d
+ * @desc    Lấy thống kê sử dụng AI & hạn mức token của người dùng hiện tại
+ * @access  Private
+ */
+router.get('/ai-usage', analyticsController.getMyAiUsage);
+
+/**
  * @route   GET /api/analytics/system
  * @desc    Lấy thống kê toàn cảnh hệ thống (Admin only)
  * @access  Private/Admin
  */
 router.get('/system', authorize('admin'), analyticsController.getSystemAnalytics);
+
+/**
+ * @route   GET /api/analytics/system/ai-usage?range=7d|30d
+ * @desc    Lấy thống kê chi phí, token & top user AI toàn hệ thống (Admin only)
+ * @access  Private/Admin
+ */
+router.get('/system/ai-usage', authorize('admin'), analyticsController.getSystemAiUsage);
 
 /**
  * @route   GET /api/analytics/export/csv

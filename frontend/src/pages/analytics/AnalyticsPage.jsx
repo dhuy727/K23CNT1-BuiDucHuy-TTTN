@@ -20,6 +20,7 @@ import {
 import analyticsService from '../../services/analyticsService';
 import DonutChart from '../../components/analytics/DonutChart';
 import TrendChart from '../../components/analytics/TrendChart';
+import AiUsageSection from '../../components/analytics/AiUsageSection';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { useNavigate } from 'react-router-dom';
@@ -30,9 +31,13 @@ const AnalyticsPage = () => {
   const navigate = useNavigate();
 
   const [activeTab, setActiveTab] = useState('personal'); // 'personal' | 'system'
+  const [aiRange, setAiRange] = useState('7d'); // '7d' | '30d'
   const [personalData, setPersonalData] = useState(null);
+  const [personalAiData, setPersonalAiData] = useState(null);
   const [systemData, setSystemData] = useState(null);
+  const [systemAiData, setSystemAiData] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [aiLoading, setAiLoading] = useState(false);
   const [exporting, setExporting] = useState(false);
 
   const handleExportExcel = async () => {
@@ -69,15 +74,15 @@ const AnalyticsPage = () => {
     window.print();
   };
 
-  const fetchAnalytics = useCallback(async () => {
+  const fetchStorageAnalytics = useCallback(async () => {
     setLoading(true);
     try {
       if (activeTab === 'personal') {
-        const res = await analyticsService.getMyAnalytics();
-        setPersonalData(res.data);
+        const storageRes = await analyticsService.getMyAnalytics();
+        setPersonalData(storageRes.data);
       } else if (activeTab === 'system' && isAdmin) {
-        const res = await analyticsService.getSystemAnalytics();
-        setSystemData(res.data);
+        const storageRes = await analyticsService.getSystemAnalytics();
+        setSystemData(storageRes.data);
       }
     } catch (err) {
       console.error('Lỗi khi tải dữ liệu thống kê:', err);
@@ -87,9 +92,40 @@ const AnalyticsPage = () => {
     }
   }, [activeTab, isAdmin]);
 
+  const fetchAiUsage = useCallback(async (rangeToFetch = aiRange) => {
+    setAiLoading(true);
+    try {
+      if (activeTab === 'personal') {
+        const aiRes = await analyticsService.getMyAiUsage(rangeToFetch);
+        setPersonalAiData(aiRes.data);
+      } else if (activeTab === 'system' && isAdmin) {
+        const aiRes = await analyticsService.getSystemAiUsage(rangeToFetch);
+        setSystemAiData(aiRes.data);
+      }
+    } catch (err) {
+      console.error('Lỗi khi tải dữ liệu thống kê AI:', err);
+    } finally {
+      setAiLoading(false);
+    }
+  }, [activeTab, isAdmin, aiRange]);
+
+  const fetchAnalytics = useCallback(() => {
+    fetchStorageAnalytics();
+    fetchAiUsage(aiRange);
+  }, [fetchStorageAnalytics, fetchAiUsage, aiRange]);
+
+  const handleAiRangeChange = (nextRange) => {
+    if (nextRange === aiRange) return;
+    setAiRange(nextRange);
+  };
+
   useEffect(() => {
-    fetchAnalytics();
-  }, [fetchAnalytics]);
+    fetchStorageAnalytics();
+  }, [fetchStorageAnalytics]);
+
+  useEffect(() => {
+    fetchAiUsage(aiRange);
+  }, [fetchAiUsage, aiRange]);
 
   const overview = personalData?.overview || {};
 
@@ -383,6 +419,15 @@ const AnalyticsPage = () => {
                 </div>
               </div>
             )}
+
+            {/* Thống kê sử dụng AI & Hạn mức Token cá nhân */}
+            <AiUsageSection
+              mode="personal"
+              data={personalAiData}
+              range={aiRange}
+              onRangeChange={handleAiRangeChange}
+              loading={aiLoading}
+            />
           </>
         ) : (
           /* SYSTEM OVERVIEW TAB (ADMIN ONLY) */
@@ -432,6 +477,73 @@ const AnalyticsPage = () => {
                 <div className="analytics-kpi-icon" style={{ background: 'rgba(245, 158, 11, 0.12)', color: '#F59E0B' }}>
                   <Folder size={22} />
                 </div>
+              </div>
+            </div>
+
+            {/* Phân bổ loại tệp & Danh mục AI toàn hệ thống (Admin) */}
+            <div className="analytics-charts-grid" style={{ marginBottom: '24px' }}>
+              <div className="analytics-chart-panel">
+                <div className="analytics-chart-header">
+                  <div className="analytics-chart-title">
+                    <PieChart size={17} style={{ color: 'var(--primary-600)' }} />
+                    <span>Phân bổ dung lượng theo loại tệp toàn hệ thống</span>
+                  </div>
+                </div>
+
+                <DonutChart
+                  items={systemData?.fileTypeBreakdown || []}
+                  totalFormatted={systemData?.overview?.activeFormatted || systemData?.overview?.totalFormatted || '0 B'}
+                  totalLabel="Toàn hệ thống"
+                />
+              </div>
+
+              <div className="analytics-chart-panel">
+                <div className="analytics-chart-header">
+                  <div className="analytics-chart-title">
+                    <Sparkles size={17} style={{ color: 'var(--accent-purple)' }} />
+                    <span>Phân bổ theo Danh mục thông minh (AI) toàn hệ thống</span>
+                  </div>
+                </div>
+
+                {systemData?.categoryBreakdown && systemData.categoryBreakdown.length > 0 ? (
+                  <div className="category-progress-list">
+                    {systemData.categoryBreakdown.map((cat, idx) => (
+                      <div key={cat.name || idx} className="category-row">
+                        <div className="category-row-header">
+                          <span className="category-row-name">
+                            <span>{cat.name}</span>
+                            <span className="badge badge-purple" style={{ fontSize: '0.7rem' }}>
+                              {cat.count} tệp
+                            </span>
+                          </span>
+                          <span className="category-row-stats">
+                            {cat.formattedSize} ({cat.percent}%)
+                          </span>
+                        </div>
+                        <div className="category-bar-bg">
+                          <div
+                            className="category-bar-fill"
+                            style={{
+                              width: `${Math.max(2, cat.percent)}%`,
+                              background:
+                                idx === 0
+                                  ? 'var(--primary-600)'
+                                  : idx === 1
+                                    ? 'var(--accent-blue)'
+                                    : idx === 2
+                                      ? 'var(--accent-purple)'
+                                      : 'var(--text-muted)'
+                            }}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div style={{ textAlign: 'center', padding: '40px 10px', color: 'var(--text-muted)', fontSize: '0.85rem' }}>
+                    Chưa có dữ liệu phân bổ danh mục trên hệ thống
+                  </div>
+                )}
               </div>
             </div>
 
@@ -487,6 +599,15 @@ const AnalyticsPage = () => {
                 </table>
               </div>
             </div>
+
+            {/* Giám sát Chi phí & Token AI toàn hệ thống (Admin) */}
+            <AiUsageSection
+              mode="system"
+              data={systemAiData}
+              range={aiRange}
+              onRangeChange={handleAiRangeChange}
+              loading={aiLoading}
+            />
           </>
         )}
       </div>

@@ -200,7 +200,51 @@ const sendPasswordResetEmail = async (
   });
 };
 
+const sendAiBudgetAlertEmail = async (
+  email,
+  {
+    level = 'warning',
+    date = '',
+    costUsd = 0,
+    budgetUsd = 0,
+    ratio = 0,
+    tokensUsed = 0,
+    requests = 0
+  } = {}
+) => {
+  const isExceeded = level === 'exceeded';
+  const pct = Math.round((ratio || 0) * 100);
+  const subject = isExceeded
+    ? `[DocuFlow] KHẨN: Đã vượt ngân sách AI ngày ${date} (${pct}%)`
+    : `[DocuFlow] Cảnh báo: Ngân sách AI ngày ${date} đã đạt ${pct}%`;
+
+  await sendMail({
+    from: `"DocuFlow - Cảnh báo AI" <${process.env.EMAIL_USER}>`,
+    to: email,
+    subject,
+    html: `
+      <h2 style="color: ${isExceeded ? '#dc2626' : '#d97706'};">
+        ${isExceeded ? 'Đã kích hoạt ngắt mạch AI toàn hệ thống' : 'Cảnh báo sớm ngân sách AI'}
+      </h2>
+      <p>
+        Hệ thống DocuFlow ghi nhận chi phí AI trong ngày <strong>${date}</strong> (GMT+7) đã đạt
+        <strong>$${Number(costUsd).toFixed(4)} / $${Number(budgetUsd).toFixed(2)}</strong> (${pct}%).
+      </p>
+      <ul>
+        <li>Tổng token trong ngày: <strong>${Number(tokensUsed).toLocaleString('vi-VN')}</strong></li>
+        <li>Tổng lượt gọi AI: <strong>${Number(requests).toLocaleString('vi-VN')}</strong></li>
+        <li>Trạng thái: <strong>${isExceeded ? 'Đang tạm ngắt RAG Chat (HTTP 503) đến 00:00 hôm sau' : 'Đang hoạt động bình thường'}</strong></li>
+      </ul>
+      <p>
+        Bạn có thể điều chỉnh biến môi trường <code>AI_DAILY_BUDGET_USD</code> hoặc kiểm tra chi tiết bằng
+        <code>node scripts/ai-usage-report.js --days=1</code>.
+      </p>
+    `,
+  });
+};
+
 module.exports = {
   sendVerificationEmail,
   sendPasswordResetEmail,
+  sendAiBudgetAlertEmail,
 };

@@ -10,8 +10,13 @@ const {
   normalizeGeminiUsage,
   normalizeOpenAiUsage,
   estimateUsage,
+  emptyUsage,
   recordUsage
 } = require('./aiUsage.service');
+const {
+  getCachedEmbedding,
+  setCachedEmbedding
+} = require('./ragCache.service');
 
 const getApiKey = () => (process.env.AI_API_KEY || '').trim();
 const getProvider = () => (process.env.AI_PROVIDER || 'gemini').trim().toLowerCase();
@@ -21,19 +26,27 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 /**
  * Gọi API Google Gemini tạo embedding cho 1 đoạn văn bản
  */
-const callGeminiSingle = async (text, apiKey, model = DEFAULT_GEMINI_EMBEDDING_MODEL) => {
+const callGeminiSingle = async (text, apiKey, model = DEFAULT_GEMINI_EMBEDDING_MODEL, options = {}) => {
   const cleanModel = String(model || DEFAULT_GEMINI_EMBEDDING_MODEL).replace(/^models\//, '');
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanModel)}:embedContent?key=${encodeURIComponent(apiKey)}`;
+  const taskType = options.taskType || 'RETRIEVAL_QUERY';
+  const body = {
+    model: `models/${cleanModel}`,
+    content: {
+      parts: [{ text: text.slice(0, 8000) }]
+    },
+    taskType,
+    outputDimensionality: EMBEDDING_DIMENSIONS
+  };
+  // Gemini API chỉ cho phép trường title khi taskType là RETRIEVAL_DOCUMENT
+  if (taskType === 'RETRIEVAL_DOCUMENT' && options.title) {
+    body.title = String(options.title).slice(0, 200);
+  }
+
   const response = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      model: `models/${cleanModel}`,
-      content: {
-        parts: [{ text: text.slice(0, 8000) }]
-      },
-      outputDimensionality: EMBEDDING_DIMENSIONS
-    })
+    body: JSON.stringify(body)
   });
 
   const payload = await response.json().catch(() => ({}));
@@ -52,15 +65,19 @@ const callGeminiSingle = async (text, apiKey, model = DEFAULT_GEMINI_EMBEDDING_M
 /**
  * Gọi API Google Gemini tạo embeddings hàng loạt (Batch)
  */
-const callGeminiBatch = async (texts, apiKey, model = DEFAULT_GEMINI_EMBEDDING_MODEL) => {
+const callGeminiBatch = async (texts, apiKey, model = DEFAULT_GEMINI_EMBEDDING_MODEL, options = {}) => {
   const cleanModel = String(model || DEFAULT_GEMINI_EMBEDDING_MODEL).replace(/^models\//, '');
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanModel)}:batchEmbedContents?key=${encodeURIComponent(apiKey)}`;
-  
+  const taskType = options.taskType || 'RETRIEVAL_DOCUMENT';
+  const cleanTitle = taskType === 'RETRIEVAL_DOCUMENT' && options.title ? String(options.title).slice(0, 200) : '';
+
   const requests = texts.map((t) => ({
     model: `models/${cleanModel}`,
     content: {
       parts: [{ text: t.slice(0, 8000) }]
     },
+    taskType,
+    ...(cleanTitle ? { title: cleanTitle } : {}),
     outputDimensionality: EMBEDDING_DIMENSIONS
   }));
 
@@ -168,18 +185,37 @@ const getEmbedding = async (text, context = {}) => {
   };
 
   try {
+    const cached = await getCachedEmbedding(model, cleanText);
+    if (cached && Array.isArray(cached.embedding)) {
+      recordUsage({
+        ...logBase,
+        usage: emptyUsage(),
+        estimated: false,
+        latencyMs: Date.now() - startedAt,
+        meta: { cacheHit: true, cacheSource: cached.source }
+      });
+      return cached.embedding;
+    }
+
     const result = provider === 'openai' || provider === 'openai-compatible'
       ? await callOpenAiBatch([cleanText], apiKey, model, process.env.AI_BASE_URL || 'https://api.openai.com/v1')
-      : await callGeminiSingle(cleanText, apiKey, model);
+      : await callGeminiSingle(cleanText, apiKey, model, {
+        taskType: context.taskType || 'RETRIEVAL_QUERY',
+        title: context.title
+      });
+
+    const vector = result.vectors[0];
+    setCachedEmbedding(model, cleanText, vector).catch(() => {});
 
     recordUsage({
       ...logBase,
       usage: result.usage || estimateUsage(truncatedForApi([cleanText]), ''),
       estimated: !result.usage,
-      latencyMs: Date.now() - startedAt
+      latencyMs: Date.now() - startedAt,
+      meta: { cacheHit: false }
     });
 
-    return result.vectors[0];
+    return vector;
   } catch (err) {
     recordUsage({
       ...logBase,
@@ -252,7 +288,10 @@ const getEmbeddings = async (texts = [], options = {}) => {
             process.env.AI_BASE_URL || 'https://api.openai.com/v1'
           );
         } else {
-          batchResult = await callGeminiBatch(batch, apiKey, model);
+          batchResult = await callGeminiBatch(batch, apiKey, model, {
+            taskType: options.taskType || 'RETRIEVAL_DOCUMENT',
+            title: options.title
+          });
         }
 
         results.push(...batchResult.vectors);
@@ -302,6 +341,7 @@ module.exports = {
   EMBEDDING_DIMENSIONS,
   DEFAULT_GEMINI_EMBEDDING_MODEL,
   DEFAULT_OPENAI_EMBEDDING_MODEL,
+  resolveEmbeddingModel,
   getEmbedding,
   getEmbeddings
 };

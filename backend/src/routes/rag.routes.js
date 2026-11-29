@@ -4,16 +4,17 @@ const ragController = require('../controllers/rag.controller');
 const { verifyAuth } = require('../middlewares/auth.middleware');
 
 const { ragChatLimiter } = require('../middlewares/rateLimiter.middleware');
+const { aiBudgetGuard, aiIndexBudgetGuard } = require('../middlewares/aiBudget.middleware');
 
 // Toàn bộ các API RAG đều yêu cầu xác thực người dùng
 router.use(verifyAuth);
 
 /**
  * @route   POST /api/rag/chat/stream
- * @desc    Streaming hỏi đáp RAG qua Server-Sent Events (SSE) (Có áp dụng rate limit 15 req/phút)
+ * @desc    Streaming hỏi đáp RAG qua Server-Sent Events (SSE) (Có áp dụng rate limit 15 req/phút + kiểm soát ngân sách/quota token)
  * @access  Private
  */
-router.post('/chat/stream', ragChatLimiter, ragController.chatStream);
+router.post('/chat/stream', ragChatLimiter, aiBudgetGuard, ragController.chatStream);
 
 /**
  * @route   GET /api/rag/conversations
@@ -41,7 +42,7 @@ router.delete('/conversations/:conversationId', ragController.deleteConversation
  * @desc    Yêu cầu lập chỉ mục lại thủ công cho một tệp tin
  * @access  Private
  */
-router.post('/files/:fileId/reindex', ragController.reindexFile);
+router.post('/files/:fileId/reindex', aiIndexBudgetGuard, ragController.reindexFile);
 
 /**
  * @route   GET /api/rag/files/:fileId/status
