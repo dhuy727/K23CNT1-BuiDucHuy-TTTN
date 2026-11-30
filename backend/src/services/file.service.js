@@ -7,8 +7,51 @@ const Folder = require('../models/folder.model');
 const Share = require('../models/share.model');
 const ApiError = require('../utils/apiError');
 const { calculateFileHash } = require('../utils/fileHash');
-const { UPLOAD_DIR, fixUtf8Filename } = require('../middlewares/upload.middleware');
+const { UPLOAD_DIR, fixUtf8Filename, cleanupTempFiles } = require('../middlewares/upload.middleware');
 const storageService = require('./storage.service');
+const planService = require('./plan.service');
+
+/**
+ * Kiểm tra hạn mức dung lượng lưu trữ của user trước khi lưu file mới / sao chép file
+ */
+const assertStorageQuota = async (userId, incomingBytes = 0, tempFilesToClean = []) => {
+  const effective = await planService.getEffectiveUserPlan(userId);
+  const limitBytes = effective.planConfig.limits.storageBytes;
+  if (!limitBytes || limitBytes <= 0) return effective;
+
+  const stats = await File.aggregate([
+    { $match: { user: new mongoose.Types.ObjectId(userId) } },
+    { $group: { _id: null, totalSize: { $sum: '$size' } } }
+  ]);
+  const usedBytes = stats[0]?.totalSize || 0;
+  const incoming = Math.max(0, Number(incomingBytes) || 0);
+
+  if (usedBytes + incoming > limitBytes) {
+    if (tempFilesToClean.length > 0) {
+      await cleanupTempFiles(tempFilesToClean);
+    }
+    const usedStr = formatFileSize(usedBytes);
+    const limitStr = formatFileSize(limitBytes);
+    const incomingStr = formatFileSize(incoming);
+    throw new ApiError(
+      402,
+      `Không đủ dung lượng lưu trữ (đang dùng ${usedStr} / ${limitStr}, cần thêm ${incomingStr}). Hãy xóa bớt tệp trong Thùng rác hoặc nâng cấp gói Pro để mở rộng lên 5 GB.`,
+      {
+        code: 'STORAGE_QUOTA_EXCEEDED',
+        details: {
+          planCode: effective.planCode,
+          usedBytes,
+          limitBytes,
+          incomingBytes: incoming,
+          usedFormatted: usedStr,
+          limitFormatted: limitStr
+        }
+      }
+    );
+  }
+
+  return effective;
+};
 
 /**
  * Định dạng kích thước tệp tin sang dạng đọc thân thiện (Bytes, KB, MB, GB)
@@ -48,6 +91,9 @@ const uploadFile = async (userId, file, body = {}) => {
   if (!file) {
     throw new ApiError(400, 'Vui lòng chọn tệp tin cần tải lên');
   }
+
+  // Kiểm tra hạn mức dung lượng lưu trữ theo gói Free / Pro (và tự dọn file tạm nếu vượt)
+  await assertStorageQuota(userId, file.size, [file]);
 
   // Xác thực thư mục đích
   const targetFolderId = await normalizeAndValidateFolder(userId, body.folderId);
@@ -135,6 +181,10 @@ const uploadMultipleFiles = async (userId, files, body = {}) => {
   if (!files || !Array.isArray(files) || files.length === 0) {
     throw new ApiError(400, 'Vui lòng chọn ít nhất một tệp tin');
   }
+
+  // Kiểm tra tổng dung lượng của toàn bộ batch trước khi lưu
+  const totalIncomingBytes = files.reduce((sum, f) => sum + (Number(f.size) || 0), 0);
+  await assertStorageQuota(userId, totalIncomingBytes, files);
 
   const targetFolderId = await normalizeAndValidateFolder(userId, body.folderId);
   const uploadedFiles = [];
@@ -567,6 +617,9 @@ const copyFile = async (userId, fileId, targetFolderId = undefined) => {
     : originalFile.folder;
 
   // Bản sao lưu trữ 
+  // Kiểm tra dung lượng trước khi sao chép tệp (chặn Soft-lock nếu vượt hạn mức Free)
+  await assertStorageQuota(userId, originalFile.size || 0);
+
   const copyStorage = await storageService.copyFile(originalFile, originalFile.name);
 
   // Tạo tên hiển thị cho bản sao (ví dụ: Bản sao của abc.pdf hoặc abc (Copy).pdf)
@@ -783,35 +836,38 @@ const toggleStar = async (userId, fileId) => {
 };
 
 /**
- * 15. Lấy thống kê dung lượng lưu trữ của người dùng (Giới hạn 10GB)
+ * 15. Lấy thống kê dung lượng lưu trữ của người dùng (Hạn mức động theo gói Free / Pro)
  */
 const getStorageStats = async (userId) => {
-  const stats = await File.aggregate([
-    { $match: { user: new mongoose.Types.ObjectId(userId) } },
-    {
-      $group: {
-        _id: null,
-        totalSize: { $sum: '$size' },
-        totalFiles: { $sum: 1 },
-        trashSize: {
-          $sum: {
-            $cond: [{ $eq: ['$isTrash', true] }, '$size', 0]
-          }
-        },
-        trashFiles: {
-          $sum: {
-            $cond: [{ $eq: ['$isTrash', true] }, 1, 0]
+  const [stats, effective] = await Promise.all([
+    File.aggregate([
+      { $match: { user: new mongoose.Types.ObjectId(userId) } },
+      {
+        $group: {
+          _id: null,
+          totalSize: { $sum: '$size' },
+          totalFiles: { $sum: 1 },
+          trashSize: {
+            $sum: {
+              $cond: [{ $eq: ['$isTrash', true] }, '$size', 0]
+            }
+          },
+          trashFiles: {
+            $sum: {
+              $cond: [{ $eq: ['$isTrash', true] }, 1, 0]
+            }
           }
         }
       }
-    }
+    ]),
+    planService.getEffectiveUserPlan(userId)
   ]);
 
   const usedBytes = stats.length > 0 ? stats[0].totalSize : 0;
   const totalFiles = stats.length > 0 ? stats[0].totalFiles : 0;
   const trashBytes = stats.length > 0 ? stats[0].trashSize : 0;
   const trashFiles = stats.length > 0 ? stats[0].trashFiles : 0;
-  const limitBytes = 10 * 1024 * 1024 * 1024; // Giới hạn 10 GB
+  const limitBytes = effective.planConfig.limits.storageBytes || (1 * 1024 * 1024 * 1024);
 
   const percentage = limitBytes > 0 ? Math.min(100, Math.round((usedBytes / limitBytes) * 10000) / 100) : 0;
 
@@ -819,7 +875,7 @@ const getStorageStats = async (userId) => {
     usedBytes,
     limitBytes,
     usedFormatted: formatFileSize(usedBytes),
-    limitFormatted: '10 GB',
+    limitFormatted: planService.formatBytes(limitBytes),
     percentage,
     totalFiles,
     trashBytes,
@@ -827,7 +883,15 @@ const getStorageStats = async (userId) => {
     trashFormatted: formatFileSize(trashBytes),
     activeBytes: usedBytes - trashBytes,
     activeFiles: totalFiles - trashFiles,
-    activeFormatted: formatFileSize(usedBytes - trashBytes)
+    activeFormatted: formatFileSize(usedBytes - trashBytes),
+    planCode: effective.planCode,
+    planName: effective.planConfig.name,
+    isPro: effective.isPro,
+    isAdminPro: effective.isAdminPro,
+    isOverLimit: limitBytes > 0 && usedBytes > limitBytes,
+    isExpiringSoon: effective.isExpiringSoon,
+    daysRemaining: effective.daysRemaining,
+    expiresAt: effective.subscription?.expiresAt || null
   };
 };
 

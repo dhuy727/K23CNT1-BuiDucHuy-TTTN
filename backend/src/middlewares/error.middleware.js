@@ -52,6 +52,13 @@ const errorHandler = (err, req, res, next) => {
     message: error.message || 'Lỗi hệ thống máy chủ nội bộ'
   };
 
+  if (err.code && typeof err.code === 'string') {
+    response.code = err.code;
+  }
+  if (err.details !== undefined) {
+    response.details = err.details;
+  }
+
   // Trả về stack trace nếu đang ở môi trường development để hỗ trợ debug
   if (process.env.NODE_ENV === 'development') {
     response.stack = err.stack;

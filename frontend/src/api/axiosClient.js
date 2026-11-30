@@ -76,7 +76,27 @@ axiosClient.interceptors.response.use(
         localStorage.removeItem('refreshToken');
         localStorage.removeItem('user');
         window.dispatchEvent(new Event('auth:logout'));
-        return Promise.reject(error);
+        // Tự động kích hoạt modal gợi ý nâng cấp Pro nếu chạm bất kỳ hạn mức gói Free nào
+    const errCode = error.response?.data?.code;
+    const quotaCodes = [
+      'STORAGE_QUOTA_EXCEEDED',
+      'FILE_SIZE_LIMIT_EXCEEDED',
+      'UPLOAD_BATCH_LIMIT_EXCEEDED',
+      'AI_DAILY_QUESTION_LIMIT_EXCEEDED',
+      'AUTOMATION_LIMIT_EXCEEDED'
+    ];
+    if (errCode && quotaCodes.includes(errCode)) {
+      window.dispatchEvent(
+        new CustomEvent('quota:exceeded', {
+          detail: {
+            code: errCode,
+            message: error.response?.data?.message || ''
+          }
+        })
+      );
+    }
+
+    return Promise.reject(error);
       }
 
       try {
@@ -112,6 +132,26 @@ axiosClient.interceptors.response.use(
       } finally {
         isRefreshing = false;
       }
+    }
+
+    // Tự động kích hoạt modal gợi ý nâng cấp Pro nếu chạm bất kỳ hạn mức gói Free nào
+    const errCode = error.response?.data?.code;
+    const quotaCodes = [
+      'STORAGE_QUOTA_EXCEEDED',
+      'FILE_SIZE_LIMIT_EXCEEDED',
+      'UPLOAD_BATCH_LIMIT_EXCEEDED',
+      'AI_DAILY_QUESTION_LIMIT_EXCEEDED',
+      'AUTOMATION_LIMIT_EXCEEDED'
+    ];
+    if (errCode && quotaCodes.includes(errCode)) {
+      window.dispatchEvent(
+        new CustomEvent('quota:exceeded', {
+          detail: {
+            code: errCode,
+            message: error.response?.data?.message || ''
+          }
+        })
+      );
     }
 
     return Promise.reject(error);

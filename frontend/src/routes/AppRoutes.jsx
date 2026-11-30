@@ -33,6 +33,9 @@ import ChangePasswordPage from '../pages/settings/ChangePasswordPage';
 import ActivityLogPage from '../pages/settings/ActivityLogPage';
 import UsersPage from '../pages/admin/UsersPage';
 import AuditLogsPage from '../pages/admin/AuditLogsPage';
+import PricingPage from '../pages/billing/PricingPage';
+import BillingPage from '../pages/billing/BillingPage';
+import AdminPlansPage from '../pages/admin/AdminPlansPage';
 
 const AppRoutes = () => {
   return (
@@ -72,6 +75,8 @@ const AppRoutes = () => {
         <Route path="settings/change-password" element={<ChangePasswordPage />} />
         <Route path="settings/activities" element={<ActivityLogPage />} />
         <Route path="settings/cleanup" element={<CleanupPage />} />
+        <Route path="pricing" element={<PricingPage />} />
+        <Route path="settings/billing" element={<BillingPage />} />
 
         {/* Admin only route */}
         <Route
@@ -79,6 +84,14 @@ const AppRoutes = () => {
           element={
             <ProtectedRoute requireAdmin={true}>
               <UsersPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="admin/plans"
+          element={
+            <ProtectedRoute requireAdmin={true}>
+              <AdminPlansPage />
             </ProtectedRoute>
           }
         />

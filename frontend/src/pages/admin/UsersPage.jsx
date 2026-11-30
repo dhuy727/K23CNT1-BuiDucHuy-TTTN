@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Shield, Search, Edit2, Trash2, CheckCircle, XCircle, Filter } from 'lucide-react';
+import { Shield, Search, Edit2, Trash2, CheckCircle, XCircle, Filter, Crown } from 'lucide-react';
 import userService from '../../services/userService';
+import billingService from '../../services/billingService';
 import Modal from '../../components/common/Modal';
 import Pagination from '../../components/common/Pagination';
 import EmptyState from '../../components/common/EmptyState';
@@ -20,6 +21,9 @@ const UsersPage = () => {
   const [editUser, setEditUser] = useState(null);
   const [editRole, setEditRole] = useState('user');
   const [editActive, setEditActive] = useState(true);
+  const [editPlan, setEditPlan] = useState('free');
+  const [editDurationDays, setEditDurationDays] = useState(30);
+  const [editPlanNote, setEditPlanNote] = useState('');
   const [saving, setSaving] = useState(false);
 
   // Delete Confirm State
@@ -58,10 +62,22 @@ const UsersPage = () => {
     fetchUsers();
   };
 
+  const isUserEffectivePro = (u) => {
+    if (!u) return false;
+    if (u.role === 'admin') return true;
+    const sub = u.subscription;
+    if (sub?.plan !== 'pro') return false;
+    if (!sub.expiresAt) return true;
+    return new Date(sub.expiresAt).getTime() > Date.now();
+  };
+
   const openEditModal = (user) => {
     setEditUser(user);
     setEditRole(user.role || 'user');
     setEditActive(user.isActive !== false);
+    setEditPlan(isUserEffectivePro(user) ? 'pro' : 'free');
+    setEditDurationDays(30);
+    setEditPlanNote('');
   };
 
   const handleSaveEdit = async (e) => {
@@ -74,7 +90,19 @@ const UsersPage = () => {
         role: editRole,
         isActive: editActive
       });
-      toast.success('Cập nhật người dùng thành công');
+
+      const wasPro = isUserEffectivePro(editUser);
+      const wantPro = editRole === 'admin' ? true : editPlan === 'pro';
+      // Chỉ gọi API subscription cho tài khoản user thường nếu có đổi gói hoặc Admin muốn gia hạn thêm
+      if (editRole !== 'admin' && (wantPro !== wasPro || (wantPro && Number(editDurationDays) > 0 && editPlanNote.trim()))) {
+        await billingService.adminUpdateUserSubscription(editUser._id, {
+          plan: wantPro ? 'pro' : 'free',
+          durationDays: Number(editDurationDays) || 30,
+          note: editPlanNote.trim() || undefined
+        });
+      }
+
+      toast.success('Cập nhật người dùng & gói dịch vụ thành công');
       setEditUser(null);
       fetchUsers();
     } catch (err) {
@@ -163,12 +191,13 @@ const UsersPage = () => {
             <table className="file-table">
               <thead>
                 <tr>
-                  <th style={{ width: '30%' }}>Người dùng</th>
-                  <th style={{ width: '20%' }}>Số điện thoại</th>
-                  <th style={{ width: '15%' }}>Vai trò</th>
-                  <th style={{ width: '15%' }}>Trạng thái</th>
+                  <th style={{ width: '28%' }}>Người dùng</th>
+                  <th style={{ width: '14%' }}>Số điện thoại</th>
+                  <th style={{ width: '12%' }}>Vai trò</th>
+                  <th style={{ width: '16%' }}>Gói dịch vụ</th>
+                  <th style={{ width: '12%' }}>Trạng thái</th>
                   <th style={{ width: '10%' }}>Email xác thực</th>
-                  <th style={{ width: '10%', textAlign: 'right' }}>Thao tác</th>
+                  <th style={{ width: '8%', textAlign: 'right' }}>Thao tác</th>
                 </tr>
               </thead>
               <tbody>
@@ -197,6 +226,22 @@ const UsersPage = () => {
                       >
                         {u.role ? u.role.toUpperCase() : 'USER'}
                       </span>
+                    </td>
+                    <td>
+                      {isUserEffectivePro(u) ? (
+                        <div>
+                          <span className="plan-pill is-pro">
+                            <Crown size={11} /> {u.role === 'admin' ? 'ADMIN PRO' : 'PRO'}
+                          </span>
+                          {u.role !== 'admin' && u.subscription?.expiresAt && (
+                            <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginTop: '2px' }}>
+                              HSD: {new Date(u.subscription.expiresAt).toLocaleDateString('vi-VN')}
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="plan-pill is-free">FREE</span>
+                      )}
                     </td>
                     <td>
                       {u.isActive !== false ? (
@@ -276,7 +321,7 @@ const UsersPage = () => {
             </select>
           </div>
 
-          <div className="form-group" style={{ marginBottom: 0 }}>
+          <div className="form-group">
             <label className="form-label">Trạng thái tài khoản</label>
             <select
               className="form-select"
@@ -287,6 +332,51 @@ const UsersPage = () => {
               <option value="inactive">Vô hiệu hóa (Khóa tài khoản)</option>
             </select>
           </div>
+
+          {editRole === 'admin' ? (
+            <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)', padding: '8px 10px', borderRadius: '8px', background: 'var(--bg-surface-hover)' }}>
+              Tài khoản <strong>Admin</strong> luôn mặc định ở gói <strong>Pro vĩnh viễn</strong>.
+            </div>
+          ) : (
+            <>
+              <div className="form-group">
+                <label className="form-label">Gói dịch vụ (Tier)</label>
+                <select
+                  className="form-select"
+                  value={editPlan}
+                  onChange={(e) => setEditPlan(e.target.value)}
+                >
+                  <option value="free">Free (1 GB, 15 câu AI/ngày, 10 rules)</option>
+                  <option value="pro">Pro (5 GB, không giới hạn AI & upload)</option>
+                </select>
+              </div>
+
+              {editPlan === 'pro' && (
+                <div className="form-group">
+                  <label className="form-label">Thời hạn cấp / gia hạn thêm (ngày)</label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="3650"
+                    className="form-input"
+                    value={editDurationDays}
+                    onChange={(e) => setEditDurationDays(e.target.value)}
+                  />
+                </div>
+              )}
+
+              <div className="form-group" style={{ marginBottom: 0 }}>
+                <label className="form-label">Ghi chú thay đổi gói (tùy chọn)</label>
+                <input
+                  type="text"
+                  className="form-input"
+                  placeholder="Vd: Gia hạn thêm 30 ngày hỗ trợ đồ án"
+                  value={editPlanNote}
+                  onChange={(e) => setEditPlanNote(e.target.value)}
+                />
+              </div>
+            </>
+          )}
         </form>
       </Modal>
 

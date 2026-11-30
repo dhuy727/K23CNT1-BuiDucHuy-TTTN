@@ -34,11 +34,15 @@ const aiBudgetGuard = async (req, res, next) => {
 
     if (!check.allowed) {
       res.setHeader('Retry-After', String(check.retryAfterSeconds));
+      const errorCode =
+        check.reason === 'system_budget_exceeded'
+          ? 'AI_DAILY_BUDGET_EXCEEDED'
+          : check.reason === 'user_question_quota_exceeded'
+            ? 'AI_DAILY_QUESTION_LIMIT_EXCEEDED'
+            : 'AI_DAILY_QUOTA_EXCEEDED';
       return res.status(check.statusCode).json({
         success: false,
-        code: check.reason === 'system_budget_exceeded'
-          ? 'AI_DAILY_BUDGET_EXCEEDED'
-          : 'AI_DAILY_QUOTA_EXCEEDED',
+        code: errorCode,
         message: check.message,
         retryAfter: check.retryAfterSeconds,
         resetAt: check.resetAt,
@@ -46,10 +50,18 @@ const aiBudgetGuard = async (req, res, next) => {
       });
     }
 
-    if (check.quota && check.quota.limit > 0) {
-      res.setHeader('X-AI-Quota-Limit', String(check.quota.limit));
-      res.setHeader('X-AI-Quota-Remaining', String(check.quota.remaining));
-      res.setHeader('X-AI-Quota-Reset', check.quota.resetAt);
+    if (check.quota) {
+      if (check.quota.limit > 0) {
+        res.setHeader('X-AI-Quota-Limit', String(check.quota.limit));
+        res.setHeader('X-AI-Quota-Remaining', String(check.quota.remaining));
+      }
+      if (check.quota.questionsLimit > 0) {
+        res.setHeader('X-AI-Questions-Limit', String(check.quota.questionsLimit));
+        res.setHeader('X-AI-Questions-Remaining', String(check.quota.questionsRemaining));
+      }
+      if (check.quota.resetAt) {
+        res.setHeader('X-AI-Quota-Reset', check.quota.resetAt);
+      }
     }
 
     if (check.reservation) {

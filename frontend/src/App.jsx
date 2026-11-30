@@ -13,6 +13,7 @@ import './styles/auth.css';
 import './styles/activity.css';
 import './styles/analytics.css';
 import './styles/rag.css';
+import './styles/billing.css';
 
 function App() {
   return (

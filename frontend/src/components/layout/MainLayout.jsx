@@ -11,6 +11,7 @@ import AiCopilotDrawer from '../rag/AiCopilotDrawer';
 import FilePreviewModal from '../drive/FilePreviewModal';
 import BottomNavigation from './BottomNavigation';
 import MobileFAB from './MobileFAB';
+import UpgradePromptModal from '../billing/UpgradePromptModal';
 
 const MainLayout = () => {
   const [isUploadOpen, setIsUploadOpen] = useState(false);
@@ -21,6 +22,7 @@ const MainLayout = () => {
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [isMobileDrawerOpen, setIsMobileDrawerOpen] = useState(false);
   const [previewTargetFile, setPreviewTargetFile] = useState(null);
+  const [upgradePrompt, setUpgradePrompt] = useState({ open: false, code: null, message: '' });
 
   const { folderId } = useParams();
   const location = useLocation();
@@ -61,7 +63,18 @@ const MainLayout = () => {
     };
 
     window.addEventListener('open-preview-file', handleOpenPreview);
-    return () => window.removeEventListener('open-preview-file', handleOpenPreview);
+    const handleQuotaExceeded = (e) => {
+      setUpgradePrompt({
+        open: true,
+        code: e.detail?.code || null,
+        message: e.detail?.message || ''
+      });
+    };
+    window.addEventListener('quota:exceeded', handleQuotaExceeded);
+    return () => {
+      window.removeEventListener('open-preview-file', handleOpenPreview);
+      window.removeEventListener('quota:exceeded', handleQuotaExceeded);
+    };
   }, [toast]);
 
   // Lắng nghe sự kiện mở Copilot toàn cục và phím tắt Ctrl + J
@@ -282,6 +295,14 @@ const MainLayout = () => {
           setUploadMode('file');
           setIsUploadOpen(true);
         }}
+      />
+
+      {/* Global Upgrade Prompt Modal khi vượt hạn mức gói Free */}
+      <UpgradePromptModal
+        isOpen={upgradePrompt.open}
+        onClose={() => setUpgradePrompt({ open: false, code: null, message: '' })}
+        errorCode={upgradePrompt.code}
+        message={upgradePrompt.message}
       />
 
       {/* Mobile Bottom Navigation Bar (4 tabs) */}

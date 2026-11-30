@@ -24,7 +24,8 @@ import {
   Clock,
   Network,
   Folder as FolderIcon,
-  FolderOpen
+  FolderOpen,
+  Crown
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
@@ -59,10 +60,15 @@ const Sidebar = ({
   const [dragOverSidebarTarget, setDragOverSidebarTarget] = useState(null);
   const [storageStats, setStorageStats] = useState({
     usedFormatted: '0 B',
-    limitFormatted: '10 GB',
+    limitFormatted: '1 GB',
     percentage: 0,
     usedBytes: 0,
-    limitBytes: 10 * 1024 * 1024 * 1024
+    limitBytes: 1 * 1024 * 1024 * 1024,
+    planCode: 'free',
+    planName: 'Free',
+    isPro: false,
+    isAdminPro: false,
+    isOverLimit: false
   });
   const actionMenuRef = useRef(null);
   const foldersSectionRef = useRef(null);
@@ -205,12 +211,14 @@ const Sidebar = ({
     window.addEventListener('folder:pinned', handleFolderUpdate);
     window.addEventListener('file:updated', handleFileUpdate);
     window.addEventListener('drive:refresh', handleFileUpdate);
+    window.addEventListener('billing:updated', handleFileUpdate);
 
     return () => {
       window.removeEventListener('folder:updated', handleFolderUpdate);
       window.removeEventListener('folder:pinned', handleFolderUpdate);
       window.removeEventListener('file:updated', handleFileUpdate);
       window.removeEventListener('drive:refresh', handleFileUpdate);
+      window.removeEventListener('billing:updated', handleFileUpdate);
     };
   }, []);
 
@@ -541,6 +549,14 @@ const Sidebar = ({
               <span>Quản trị người dùng</span>
             </NavLink>
             <NavLink
+              to="/admin/plans"
+              className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
+              title="Quản lý gói Free/Pro & Doanh thu"
+            >
+              <Crown size={17} />
+              <span>Gói dịch vụ & Doanh thu</span>
+            </NavLink>
+            <NavLink
               to="/admin/logs"
               className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
               title="Nhật ký kiểm toán"
@@ -760,13 +776,13 @@ const Sidebar = ({
       {/* Storage Footer */}
       <div
         className="sidebar-footer"
-        title={isCollapsed ? `Dung lượng đã dùng: ${storageStats.usedFormatted || '0 B'} / 10 GB (${storageStats.percentage}%)` : undefined}
+        title={isCollapsed ? `Dung lượng đã dùng: ${storageStats.usedFormatted || '0 B'} / ${storageStats.limitFormatted || '1 GB'} (${storageStats.percentage}%)` : undefined}
       >
         {isCollapsed ? (
           <div
             className="storage-mini-badge"
             onClick={onToggleCollapse}
-            title={`Dung lượng: ${storageStats.usedFormatted || '0 B'} / 10 GB (${storageStats.percentage}%) - Nhấn để mở rộng`}
+            title={`Dung lượng: ${storageStats.usedFormatted || '0 B'} / ${storageStats.limitFormatted || '1 GB'} (${storageStats.percentage}%) - Nhấn để mở rộng`}
           >
             <HardDrive size={16} />
           </div>
@@ -778,21 +794,26 @@ const Sidebar = ({
             title="Nhấn để mở trang Thống kê & Báo cáo lưu trữ"
           >
             <span className="storage-label" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <span>Dung lượng đã dùng</span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                <span>Dung lượng</span>
+                <span className={`plan-pill ${storageStats.isPro ? 'is-pro' : 'is-free'}`}>
+                  {storageStats.isPro ? 'PRO' : 'FREE'}
+                </span>
+              </span>
               <BarChart3 size={13} style={{ opacity: 0.85 }} />
             </span>
             <span className="storage-value tabular-nums">
-              {storageStats.usedFormatted || '0 B'} / 10 GB
+              {storageStats.usedFormatted || '0 B'} / {storageStats.limitFormatted || '1 GB'}
             </span>
           </div>
         )}
         <div
           className="storage-progress-bar"
-          title={`${storageStats.usedFormatted || '0 B'} / 10 GB (${storageStats.percentage}%)`}
+          title={`${storageStats.usedFormatted || '0 B'} / ${storageStats.limitFormatted || '1 GB'} (${storageStats.percentage}%)`}
         >
           <div
             className={`storage-progress-fill ${
-              storageStats.percentage > 90
+              storageStats.isOverLimit || storageStats.percentage > 90
                 ? 'is-danger'
                 : storageStats.percentage > 75
                   ? 'is-warning'
@@ -809,6 +830,23 @@ const Sidebar = ({
             }}
           />
         </div>
+        {!isCollapsed && (
+          <button
+            type="button"
+            className="sidebar-upgrade-btn"
+            onClick={() => navigate(storageStats.isPro ? '/settings/billing' : '/pricing')}
+            title={storageStats.isPro ? 'Quản lý gói Pro & hạn mức' : 'Nâng cấp lên DocuFlow Pro (5 GB, AI không giới hạn)'}
+          >
+            <Crown size={14} />
+            <span>
+              {storageStats.isAdminPro
+                ? 'Admin Pro • Chi tiết gói'
+                : storageStats.isPro
+                  ? (storageStats.isExpiringSoon ? `Sắp hết hạn (${storageStats.daysRemaining}d)` : 'Quản lý gói Pro')
+                  : 'Nâng cấp Pro'}
+            </span>
+          </button>
+        )}
       </div>
     </aside>
   );

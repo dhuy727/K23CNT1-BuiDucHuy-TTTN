@@ -14,6 +14,7 @@ const activityRoutes = require('./activity.routes');
 const analyticsRoutes = require('./analytics.routes');
 const categoryRoutes = require('./category.routes');
 const ragRoutes = require('./rag.routes');
+const billingRoutes = require('./billing.routes');
 
 // Health check endpoint
 router.get('/health', (req, res) => {
@@ -39,5 +40,6 @@ router.use('/activities', activityRoutes);
 router.use('/analytics', analyticsRoutes);
 router.use('/categories', categoryRoutes);
 router.use('/rag', ragRoutes);
+router.use('/billing', billingRoutes);
 
 module.exports = router;

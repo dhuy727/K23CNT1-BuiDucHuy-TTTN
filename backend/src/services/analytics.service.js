@@ -11,6 +11,7 @@ const {
   checkMonthlyIndexQuota
 } = require('./aiBudget.service');
 const { formatFileSize } = require('./file.service');
+const planService = require('./plan.service');
 const { buildFormattedReportXlsx } = require('../utils/xlsxBuilder');
 
 const LIMIT_BYTES = 10 * 1024 * 1024 * 1024; // 10 GB
@@ -190,8 +191,10 @@ const getUserAnalytics = async (userId) => {
     activeFiles: 0
   };
 
+  const effectivePlan = await planService.getEffectiveUserPlan(userId);
+  const dynamicLimitBytes = effectivePlan.planConfig.limits.storageBytes || LIMIT_BYTES;
   const usedBytes = fStats.totalSize;
-  const percentage = Math.min(100, Math.round((usedBytes / LIMIT_BYTES) * 10000) / 100);
+  const percentage = dynamicLimitBytes > 0 ? Math.min(100, Math.round((usedBytes / dynamicLimitBytes) * 10000) / 100) : 0;
 
   // 2 & 3. Phân bổ theo loại tệp và Danh mục AI (song song)
   const activeMatch = { user: userObjectId, isTrash: false };
@@ -253,8 +256,11 @@ const getUserAnalytics = async (userId) => {
     overview: {
       usedBytes,
       usedFormatted: formatFileSize(usedBytes),
-      limitBytes: LIMIT_BYTES,
-      limitFormatted: '10 GB',
+      limitBytes: dynamicLimitBytes,
+      limitFormatted: planService.formatBytes(dynamicLimitBytes),
+      planCode: effectivePlan.planCode,
+      planName: effectivePlan.planConfig.name,
+      isPro: effectivePlan.isPro,
       percentage,
       totalFiles: fStats.totalFiles,
       activeFiles: fStats.activeFiles,
@@ -818,22 +824,36 @@ const getUserAiUsageAnalytics = async (userId, range = '7d') => {
   const budgetConfig = getBudgetConfig();
   const resetInfo = getNextDayResetInfo();
 
-  const [agg, todayQuotaDoc, monthlyIndex] = await Promise.all([
+  const [agg, todayQuotaDoc, monthlyIndex, effectivePlan] = await Promise.all([
     aggregateAiUsageWindow({ user: userObjectId, createdAt: { $gte: since } }, days, false),
     UserAiQuota.findOne({ user: userObjectId, date: todayDate }).lean(),
-    checkMonthlyIndexQuota(userObjectId)
+    checkMonthlyIndexQuota(userObjectId),
+    planService.getEffectiveUserPlan(userId)
   ]);
 
   const usedToday = todayQuotaDoc?.tokensUsed || 0;
   const reservedToday = todayQuotaDoc?.reservedTokens || 0;
-  const limitToday = budgetConfig.dailyTokenLimitPerUser;
+  const questionsUsedToday = todayQuotaDoc?.questionsUsed || 0;
+  const questionsLimitToday = effectivePlan.planConfig.limits.dailyAiQuestions || 0;
+  const isUnlimited = effectivePlan.isPro || questionsLimitToday === 0;
+  const questionsRemainingToday = isUnlimited ? null : Math.max(0, questionsLimitToday - questionsUsedToday);
+  const limitToday = isUnlimited ? 0 : budgetConfig.dailyTokenLimitPerUser;
   const remainingToday = limitToday > 0 ? Math.max(0, limitToday - (usedToday + reservedToday)) : null;
-  const percentUsed = limitToday > 0 ? Math.min(100, Math.round((usedToday / limitToday) * 1000) / 10) : 0;
+  const percentUsed = isUnlimited
+    ? 0
+    : Math.min(100, Math.round((questionsUsedToday / Math.max(1, questionsLimitToday)) * 1000) / 10);
 
   return {
     range: days === 30 ? '30d' : '7d',
     days,
     quota: {
+      planCode: effectivePlan.planCode,
+      planName: effectivePlan.planConfig.name,
+      isPro: effectivePlan.isPro,
+      unlimited: isUnlimited,
+      questionsUsedToday,
+      questionsLimitToday,
+      questionsRemainingToday,
       usedToday,
       reservedToday,
       limitToday,

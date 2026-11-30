@@ -121,7 +121,15 @@ const sendMail = async (message) => {
   if (process.env.NODE_ENV === 'test') return;
 
   if (isGmailApiConfigured()) {
-    return await sendMailViaGmailApi(message);
+    try {
+      return await sendMailViaGmailApi(message);
+    } catch (gmailErr) {
+      if (isSmtpConfigured()) {
+        console.warn(`[EmailService] Gmail API lỗi (${gmailErr.message}), tự động chuyển sang SMTP dự phòng...`);
+        return await sendMailViaSmtp(message);
+      }
+      throw gmailErr;
+    }
   }
 
   if (isSmtpConfigured()) {
@@ -243,8 +251,82 @@ const sendAiBudgetAlertEmail = async (
   });
 };
 
+const formatDateVn = (date) => {
+  if (!date) return 'Không giới hạn';
+  return new Date(date).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' });
+};
+
+const formatVnd = (amount) => `${Number(amount || 0).toLocaleString('vi-VN')} đ`;
+
+const sendSubscriptionActivatedEmail = async (
+  email,
+  { name = 'bạn', orderCode = '', billingCycle = 'monthly', amountVnd = 0, expiresAt = null } = {}
+) => {
+  const cycleLabel = billingCycle === 'yearly' ? 'Gói Pro Năm (365 ngày)' : billingCycle === 'monthly' ? 'Gói Pro Tháng (30 ngày)' : 'Gói Pro';
+  const appUrl = process.env.FRONTEND_URL || 'http://localhost:5173';
+  await sendMail({
+    from: `"DocuFlow - Gói dịch vụ" <${process.env.EMAIL_USER}>`,
+    to: email,
+    subject: `[DocuFlow] Kích hoạt thành công ${cycleLabel} (${orderCode})`,
+    html: `
+      <h2 style="color: #4f46e5;">Chúc mừng ${name}! Gói DocuFlow Pro đã được kích hoạt</h2>
+      <p>Cảm ơn bạn đã nâng cấp tài khoản. Dưới đây là thông tin chi tiết gói dịch vụ của bạn:</p>
+      <ul>
+        <li>Mã giao dịch: <strong>${orderCode}</strong></li>
+        <li>Gói dịch vụ: <strong>${cycleLabel}</strong></li>
+        <li>Số tiền: <strong>${formatVnd(amountVnd)}</strong></li>
+        <li>Hiệu lực đến: <strong>${formatDateVn(expiresAt)}</strong></li>
+      </ul>
+      <p>Bạn hiện đã có <strong>5 GB dung lượng lưu trữ</strong>, tải tệp, Trợ lý AI và Quy tắc Tự động hóa <strong>không giới hạn</strong>.</p>
+      <p><a href="${appUrl}/settings/billing" style="color: #4f46e5;">Xem chi tiết gói & lịch sử giao dịch →</a></p>
+    `
+  });
+};
+
+const sendSubscriptionExpiringEmail = async (
+  email,
+  { name = 'bạn', expiresAt = null, daysLeft = 2 } = {}
+) => {
+  const appUrl = process.env.FRONTEND_URL || 'http://localhost:5173';
+  await sendMail({
+    from: `"DocuFlow - Nhắc gia hạn" <${process.env.EMAIL_USER}>`,
+    to: email,
+    subject: `[DocuFlow] Gói Pro của bạn sắp hết hạn trong ${daysLeft} ngày`,
+    html: `
+      <h2 style="color: #d97706;">Gói DocuFlow Pro của bạn chuẩn bị hết hạn</h2>
+      <p>Xin chào <strong>${name}</strong>,</p>
+      <p>Gói <strong>DocuFlow Pro</strong> của bạn sẽ hết hạn vào lúc <strong>${formatDateVn(expiresAt)}</strong> (còn khoảng ${daysLeft} ngày).</p>
+      <p>Nếu không gia hạn kịp thời, tài khoản sẽ tự động chuyển về gói <strong>Free</strong>:</p>
+      <ul>
+        <li>Toàn bộ tệp tin và quy tắc tự động hóa cũ của bạn vẫn được <strong>giữ nguyên an toàn</strong>.</li>
+        <li>Nếu dung lượng đang dùng vượt quá giới hạn gói Free (1 GB) hoặc vượt số quy tắc cho phép (10 rules), bạn sẽ tạm thời không thể tải tệp mới hoặc tạo thêm quy tắc cho tới khi giải phóng bớt hoặc gia hạn lại Pro.</li>
+      </ul>
+      <p><a href="${appUrl}/pricing" style="display:inline-block;padding:10px 18px;background:#4f46e5;color:#fff;text-decoration:none;border-radius:6px;font-weight:600;">Gia hạn DocuFlow Pro ngay</a></p>
+    `
+  });
+};
+
+const sendSubscriptionExpiredEmail = async (email, { name = 'bạn', expiredAt = null } = {}) => {
+  const appUrl = process.env.FRONTEND_URL || 'http://localhost:5173';
+  await sendMail({
+    from: `"DocuFlow - Gói dịch vụ" <${process.env.EMAIL_USER}>`,
+    to: email,
+    subject: `[DocuFlow] Gói Pro của bạn đã hết hạn và chuyển về gói Free`,
+    html: `
+      <h2 style="color: #dc2626;">Gói DocuFlow Pro đã hết hạn</h2>
+      <p>Xin chào <strong>${name}</strong>,</p>
+      <p>Gói <strong>DocuFlow Pro</strong> của bạn đã hết hạn vào lúc <strong>${formatDateVn(expiredAt)}</strong>. Tài khoản đã được chuyển về gói <strong>Free</strong>.</p>
+      <p>Mọi tệp tin và quy tắc tự động hóa trước đó của bạn vẫn được giữ nguyên. Nếu bạn đang dùng vượt hạn mức gói Free, vui lòng giải phóng dung lượng hoặc gia hạn lại Pro để tiếp tục tải lên không giới hạn.</p>
+      <p><a href="${appUrl}/pricing" style="display:inline-block;padding:10px 18px;background:#4f46e5;color:#fff;text-decoration:none;border-radius:6px;font-weight:600;">Nâng cấp lại Pro</a></p>
+    `
+  });
+};
+
 module.exports = {
   sendVerificationEmail,
   sendPasswordResetEmail,
   sendAiBudgetAlertEmail,
+  sendSubscriptionActivatedEmail,
+  sendSubscriptionExpiringEmail,
+  sendSubscriptionExpiredEmail
 };

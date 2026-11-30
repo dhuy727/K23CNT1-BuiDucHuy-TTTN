@@ -3,6 +3,8 @@ const app = require('./src/app');
 const connectDB = require('./src/config/db');
 const { resumePendingJobs } = require('./src/services/ai.service');
 const { initQueueEngine } = require('./src/queues/queue.engine');
+const { seedDefaultPlans } = require('./src/services/plan.service');
+const { startSubscriptionScheduler } = require('./src/services/subscriptionLifecycle.service');
 
 const PORT = process.env.PORT || 3000;
 
@@ -10,6 +12,12 @@ const PORT = process.env.PORT || 3000;
 const startServer = async () => {
   try {
     await connectDB();
+
+    // Khởi tạo cấu hình gói Free/Pro mặc định & đồng bộ tài khoản Admin sang Pro
+    await seedDefaultPlans();
+
+    // Khởi chạy lịch quét hết hạn gói Pro & gửi nhắc gia hạn trước 2 ngày
+    startSubscriptionScheduler();
 
     // Khởi tạo hàng đợi xử lý tác vụ nền (BullMQ + Redis hoặc In-Memory Adaptive Queue)
     await initQueueEngine();

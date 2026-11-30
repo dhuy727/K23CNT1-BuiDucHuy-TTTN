@@ -74,13 +74,23 @@ const ragService = {
       if (!response.ok) {
         let errMessage = `Lỗi máy chủ (${response.status})`;
         let retryAfter = null;
+        let errCode = null;
         try {
           const errJson = await response.json();
           errMessage = errJson.message || errMessage;
           retryAfter = errJson.retryAfter || null;
+          errCode = errJson.code || null;
         } catch (_) {}
+        if (errCode === 'AI_DAILY_QUESTION_LIMIT_EXCEEDED') {
+          window.dispatchEvent(
+            new CustomEvent('quota:exceeded', {
+              detail: { code: errCode, message: errMessage }
+            })
+          );
+        }
         const error = new Error(errMessage);
         error.status = response.status;
+        error.code = errCode;
         error.retryAfter = retryAfter;
         throw error;
       }

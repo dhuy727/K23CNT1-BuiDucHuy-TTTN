@@ -13,6 +13,7 @@
 const { UserAiQuota, SystemAiBudget } = require('../models/userAiQuota.model');
 const User = require('../models/user.model');
 const emailService = require('./email.service');
+const planService = require('./plan.service');
 
 const VN_OFFSET_MS = 7 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -98,14 +99,18 @@ const reserveUserTokens = async ({ userId, estimatedTokens = 0, now = new Date()
   }
 
   const reserveAmount = Math.max(0, Math.round(Number(estimatedTokens) || 0));
-  const limit = config.dailyTokenLimitPerUser;
 
-  // Không cấu hình giới hạn theo user → chỉ ghi nhận số request
-  if (!userId || limit <= 0) {
+  // Lấy hạn mức AI theo gói Free / Pro của người dùng
+  const effective = userId ? await planService.getEffectiveUserPlan(userId, now) : null;
+  const dailyQuestionLimit = effective ? (effective.planConfig.limits.dailyAiQuestions || 0) : 0;
+  const isUnlimitedPlan = Boolean(effective?.isPro) || dailyQuestionLimit === 0;
+  const limit = isUnlimitedPlan ? 0 : config.dailyTokenLimitPerUser;
+
+  if (!userId) {
     return {
       allowed: true,
       reservation: null,
-      quota: { used: 0, reserved: 0, limit: 0, remaining: null, resetAt: resetInfo.resetAt }
+      quota: { used: 0, reserved: 0, limit: 0, remaining: null, questionsUsed: 0, questionsLimit: 0, questionsRemaining: null, resetAt: resetInfo.resetAt }
     };
   }
 
@@ -120,6 +125,7 @@ const reserveUserTokens = async ({ userId, estimatedTokens = 0, now = new Date()
           tokensUsed: 0,
           reservedTokens: 0,
           requests: 0,
+          questionsUsed: 0,
           costUsd: 0,
           indexTokensUsed: 0,
           indexChunksCount: 0
@@ -131,19 +137,51 @@ const reserveUserTokens = async ({ userId, estimatedTokens = 0, now = new Date()
     if (err?.code !== 11000) throw err;
   }
 
-  // Đặt chỗ atomic: chỉ cho phép khi tokensUsed + reservedTokens hiện tại còn nhỏ hơn hạn mức
-  const updated = await UserAiQuota.findOneAndUpdate(
-    {
-      user: userId,
-      date,
-      $expr: {
-        $lt: [{ $add: ['$tokensUsed', '$reservedTokens'] }, limit]
+  // Gói Pro (hoặc dailyQuestionLimit === 0): Không giới hạn câu hỏi & token cá nhân, chỉ cộng đếm để thống kê
+  if (isUnlimitedPlan) {
+    const updatedPro = await UserAiQuota.findOneAndUpdate(
+      { user: userId, date },
+      {
+        $inc: {
+          requests: 1,
+          questionsUsed: 1
+        }
+      },
+      { new: true }
+    ).lean();
+
+    return {
+      allowed: true,
+      reservation: null,
+      quota: {
+        planCode: effective?.planCode || 'pro',
+        unlimited: true,
+        used: updatedPro?.tokensUsed || 0,
+        reserved: 0,
+        limit: 0,
+        remaining: null,
+        questionsUsed: updatedPro?.questionsUsed || 1,
+        questionsLimit: 0,
+        questionsRemaining: null,
+        resetAt: resetInfo.resetAt
       }
-    },
+    };
+  }
+
+  // Gói Free: Kiểm tra atomic số câu hỏi/ngày (mặc định 15 câu/ngày)
+  const filter = {
+    user: userId,
+    date,
+    questionsUsed: { $lt: dailyQuestionLimit }
+  };
+
+  const updated = await UserAiQuota.findOneAndUpdate(
+    filter,
     {
       $inc: {
         reservedTokens: reserveAmount,
-        requests: 1
+        requests: 1,
+        questionsUsed: 1
       }
     },
     { new: true }
@@ -151,24 +189,30 @@ const reserveUserTokens = async ({ userId, estimatedTokens = 0, now = new Date()
 
   if (!updated) {
     const current = await UserAiQuota.findOne({ user: userId, date }).lean();
-    const used = (current?.tokensUsed || 0) + (current?.reservedTokens || 0);
+    const questionsUsed = current?.questionsUsed || dailyQuestionLimit;
     return {
       allowed: false,
-      reason: 'user_quota_exceeded',
+      reason: 'user_question_quota_exceeded',
       statusCode: 429,
-      message: `Bạn đã sử dụng hết hạn mức ${limit.toLocaleString('vi-VN')} token AI trong ngày hôm nay. Hạn mức sẽ được làm mới lúc 00:00.`,
+      message: `Bạn đã sử dụng hết hạn mức ${dailyQuestionLimit} câu hỏi AI trong ngày của gói Free. Hạn mức sẽ làm mới lúc 00:00 hoặc nâng cấp Pro để hỏi không giới hạn.`,
       retryAfterSeconds: resetInfo.retryAfterSeconds,
       resetAt: resetInfo.resetAt,
       quota: {
-        used,
+        planCode: effective?.planCode || 'free',
+        unlimited: false,
+        used: (current?.tokensUsed || 0) + (current?.reservedTokens || 0),
         limit,
         remaining: 0,
+        questionsUsed,
+        questionsLimit: dailyQuestionLimit,
+        questionsRemaining: 0,
         resetAt: resetInfo.resetAt
       }
     };
   }
 
-  const remaining = Math.max(0, limit - (updated.tokensUsed + updated.reservedTokens));
+  const remaining = limit > 0 ? Math.max(0, limit - (updated.tokensUsed + updated.reservedTokens)) : null;
+  const questionsRemaining = Math.max(0, dailyQuestionLimit - (updated.questionsUsed || 0));
   return {
     allowed: true,
     reservation: {
@@ -178,10 +222,15 @@ const reserveUserTokens = async ({ userId, estimatedTokens = 0, now = new Date()
       released: false
     },
     quota: {
+      planCode: effective?.planCode || 'free',
+      unlimited: false,
       used: updated.tokensUsed,
       reserved: updated.reservedTokens,
       limit,
       remaining,
+      questionsUsed: updated.questionsUsed || 1,
+      questionsLimit: dailyQuestionLimit,
+      questionsRemaining,
       resetAt: resetInfo.resetAt
     }
   };
@@ -350,6 +399,13 @@ const recordBudgetConsumption = async ({
  * Kiểm tra hạn mức token lập chỉ mục RAG trong tháng của người dùng.
  */
 const checkMonthlyIndexQuota = async (userId, now = new Date()) => {
+  if (userId) {
+    const effective = await planService.getEffectiveUserPlan(userId, now);
+    if (effective.isPro || effective.planConfig.limits.dailyAiQuestions === 0) {
+      return { allowed: true, used: 0, limit: 0, remaining: null, unlimited: true };
+    }
+  }
+
   const { monthlyIndexTokenLimitPerUser } = getBudgetConfig();
   if (!userId || monthlyIndexTokenLimitPerUser <= 0) {
     return { allowed: true, used: 0, limit: 0, remaining: null };

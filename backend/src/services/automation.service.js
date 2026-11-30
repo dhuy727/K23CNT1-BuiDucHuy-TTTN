@@ -3,6 +3,7 @@ const AutomationRule = require('../models/automation.model');
 const Folder = require('../models/folder.model');
 const File = require('../models/file.model');
 const notificationService = require('./notification.service');
+const planService = require('./plan.service');
 const ApiError = require('../utils/apiError');
 
 const MAX_RECURSION_DEPTH = 3;
@@ -312,6 +313,27 @@ const sanitizeActions = (actions) => {
  * Tạo mới một rule
  */
 const createRule = async (userId, data) => {
+  // Kiểm tra giới hạn số quy tắc tự động hóa theo gói Free / Pro (Free: tối đa 10, Pro: không giới hạn)
+  const effective = await planService.getEffectiveUserPlan(userId);
+  const maxRules = effective.planConfig.limits.maxAutomationRules;
+  if (maxRules > 0) {
+    const currentCount = await AutomationRule.countDocuments({ user: userId });
+    if (currentCount >= maxRules) {
+      throw new ApiError(
+        403,
+        `Gói ${effective.planConfig.name} chỉ cho phép tối đa ${maxRules} quy tắc tự động hóa (hiện có ${currentCount}/${maxRules}). Nâng cấp Pro để tạo quy tắc không giới hạn.`,
+        {
+          code: 'AUTOMATION_LIMIT_EXCEEDED',
+          details: {
+            planCode: effective.planCode,
+            current: currentCount,
+            limit: maxRules
+          }
+        }
+      );
+    }
+  }
+
   if (!data.name || !String(data.name).trim()) {
     throw new ApiError(400, 'Tên quy tắc không được để trống');
   }

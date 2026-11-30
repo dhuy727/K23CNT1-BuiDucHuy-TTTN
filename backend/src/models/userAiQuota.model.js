@@ -36,6 +36,12 @@ const userAiQuotaSchema = new mongoose.Schema(
       default: 0,
       min: 0
     },
+    // Số câu hỏi AI chat đã dùng trong ngày (phục vụ hạn mức gói Free: 15 câu/ngày)
+    questionsUsed: {
+      type: Number,
+      default: 0,
+      min: 0
+    },
     costUsd: {
       type: Number,
       default: 0,
@@ -82,6 +88,12 @@ const systemAiBudgetSchema = new mongoose.Schema(
       min: 0
     },
     requests: {
+      type: Number,
+      default: 0,
+      min: 0
+    },
+    // Số câu hỏi AI chat đã dùng trong ngày (phục vụ hạn mức gói Free: 15 câu/ngày)
+    questionsUsed: {
       type: Number,
       default: 0,
       min: 0

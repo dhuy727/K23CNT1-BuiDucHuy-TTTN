@@ -73,6 +73,39 @@ const userSchema = new mongoose.Schema(
     },
     lastLoginAt: {
       type: Date
+    },
+    subscription: {
+      plan: {
+        type: String,
+        enum: ['free', 'pro'],
+        default: 'free'
+      },
+      status: {
+        type: String,
+        enum: ['active', 'expired', 'cancelled'],
+        default: 'active'
+      },
+      billingCycle: {
+        type: String,
+        enum: ['none', 'monthly', 'yearly', 'custom'],
+        default: 'none'
+      },
+      startedAt: {
+        type: Date,
+        default: null
+      },
+      expiresAt: {
+        type: Date,
+        default: null
+      },
+      expiringSoonNotifiedAt: {
+        type: Date,
+        default: null
+      },
+      expiredNotifiedAt: {
+        type: Date,
+        default: null
+      }
     }
   },
   {
@@ -80,6 +113,22 @@ const userSchema = new mongoose.Schema(
     versionKey: false
   }
 );
+
+userSchema.index({ 'subscription.plan': 1, 'subscription.expiresAt': 1 });
+
+// Đảm bảo tài khoản Admin luôn mặc định ở gói Pro không giới hạn thời gian
+userSchema.pre('save', function (next) {
+  if (this.role === 'admin') {
+    if (!this.subscription) {
+      this.subscription = {};
+    }
+    this.subscription.plan = 'pro';
+    this.subscription.status = 'active';
+    this.subscription.billingCycle = 'custom';
+    this.subscription.expiresAt = null;
+  }
+  next();
+});
 
 // Mã hóa mật khẩu trước khi lưu vào database
 userSchema.pre('save', async function (next) {
