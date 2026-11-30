@@ -1,6 +1,10 @@
 import axios from 'axios';
 
-const BASE_URL = import.meta.env.VITE_API_URL || '/api';
+const isLocalBrowser =
+  typeof window !== 'undefined' &&
+  (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+
+const BASE_URL = isLocalBrowser ? '/api' : (import.meta.env.VITE_API_URL || '/api');
 
 const axiosClient = axios.create({
   baseURL: BASE_URL,
@@ -76,27 +80,7 @@ axiosClient.interceptors.response.use(
         localStorage.removeItem('refreshToken');
         localStorage.removeItem('user');
         window.dispatchEvent(new Event('auth:logout'));
-        // Tự động kích hoạt modal gợi ý nâng cấp Pro nếu chạm bất kỳ hạn mức gói Free nào
-    const errCode = error.response?.data?.code;
-    const quotaCodes = [
-      'STORAGE_QUOTA_EXCEEDED',
-      'FILE_SIZE_LIMIT_EXCEEDED',
-      'UPLOAD_BATCH_LIMIT_EXCEEDED',
-      'AI_DAILY_QUESTION_LIMIT_EXCEEDED',
-      'AUTOMATION_LIMIT_EXCEEDED'
-    ];
-    if (errCode && quotaCodes.includes(errCode)) {
-      window.dispatchEvent(
-        new CustomEvent('quota:exceeded', {
-          detail: {
-            code: errCode,
-            message: error.response?.data?.message || ''
-          }
-        })
-      );
-    }
-
-    return Promise.reject(error);
+        return Promise.reject(error);
       }
 
       try {

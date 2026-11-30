@@ -1,6 +1,10 @@
 import axiosClient from '../api/axiosClient';
 
-const BASE_URL = import.meta.env.VITE_API_URL || '/api';
+const isLocalBrowser =
+  typeof window !== 'undefined' &&
+  (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1');
+
+const BASE_URL = isLocalBrowser ? '/api' : (import.meta.env.VITE_API_URL || '/api');
 
 const ragService = {
   /**
